@@ -897,6 +897,12 @@
   "Licenses": "许可证",
   "Miis": "Mii",
   "Mouth": "嘴巴",
-  "Nose": "鼻子"
+  "Nose": "鼻子",
+  "In use": "使用中",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "为启动器选择外观。手机上的主题文件请放入 /switch/WiiCompiled/Themes。",
+  "The theme works now but could not be saved on the SD card.": "主题已生效，但无法保存到 SD 卡。",
+  "Theme": "主题",
+  "Theme...": "主题...",
+  "Theme: %s": "主题：%s"
  }
 }

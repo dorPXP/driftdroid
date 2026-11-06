@@ -27,6 +27,8 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -40,6 +42,7 @@ extern "C" void AuroraSwitchRestoreControllers();  // aurora-main/lib/switch/inp
 #include "runtime_product.h"
 #include "switch_mii_data.h"
 #include "switch_mods.h"
+#include "switch_theme.h"
 #include "switch_rom_import.h"
 #include "zip_extract.h"
 
@@ -66,19 +69,8 @@ bool g_haveButtonGlyphs = false;
 
 // Palette of the Android launcher (ModePickerActivity.kt): a dark grey checkerboard, grey utility
 // buttons and Wii-menu blue for the main action.
-constexpr ImU32 kCheckLight = IM_COL32(0x3A, 0x3A, 0x3A, 255);
-constexpr ImU32 kCheckDark = IM_COL32(0x22, 0x22, 0x22, 255);
-constexpr ImU32 kPanel = IM_COL32(0x3A, 0x3A, 0x3A, 255);
-constexpr ImU32 kPanelHi = IM_COL32(0x5A, 0x5A, 0x5A, 255);
-constexpr ImU32 kBorder = IM_COL32(0x66, 0x66, 0x66, 255);
-constexpr ImU32 kText = IM_COL32(236, 240, 247, 255);
-constexpr ImU32 kMuted = IM_COL32(0xB4, 0xB4, 0xB4, 255);
-constexpr ImU32 kAccent = IM_COL32(0x1C, 0x5F, 0xD1, 255);
-constexpr ImU32 kAccentHi = IM_COL32(0x4F, 0xA6, 0xFF, 255);
-constexpr ImU32 kGood = IM_COL32(63, 185, 80, 255);
-constexpr ImU32 kWarn = IM_COL32(232, 171, 42, 255);
-constexpr ImU32 kBad = IM_COL32(248, 81, 73, 255);
-constexpr ImU32 kBadDark = IM_COL32(110, 34, 34, 255);
+
+inline const SwitchTheme::Palette& Pal() { return SwitchTheme::Colors(); }
 
 enum class Tone { Primary, Normal, Danger };
 
@@ -307,32 +299,12 @@ const char* Glyph(char button) {
 // Widgets
 // ---------------------------------------------------------------------------------------------
 
-// The Android launcher's background: a dark checkerboard drifting slowly down and to the right.
+// The launcher's background: by default the Android launcher's dark checkerboard drifting slowly down
+// and to the right; a theme may replace it with a gradient (see switch_theme.cpp).
 void DrawBackground() {
-    constexpr float kTile = 42.0f;         // reference units (28dp on Android)
-    constexpr float kTilesPerSecond = 0.1f;
     static const Clock::time_point start = Clock::now();
     const float seconds = std::chrono::duration<float>(Clock::now() - start).count();
-    const float tile = kTile * g.s;
-    const float period = tile * 2.0f;
-    const float offX = std::fmod(seconds * kTilesPerSecond * tile, period);
-    const float offY = std::fmod(seconds * kTilesPerSecond * tile * 0.6f, period);
-    g.dl->AddRectFilled(ImVec2(0, 0), g.display, kCheckDark);
-    // Filled as anti-aliased polygons, not plain rectangles: a plain rectangle's edge snaps to whole
-    // pixels, and at this speed (a few pixels a second) that showed as the pattern creeping forward
-    // in visible single-pixel jumps, at different moments across and down. The blended edge moves
-    // by fractions of a pixel.
-    const ImDrawListFlags savedFlags = g.dl->Flags;
-    g.dl->Flags |= ImDrawListFlags_AntiAliasedFill;
-    int row = 0;
-    for (float y = offY - period; y < g.display.y; y += tile, ++row) {
-        // Light squares sit where row and column have the same parity.
-        for (float x = offX - period + ((row & 1) != 0 ? tile : 0.0f); x < g.display.x; x += period) {
-            g.dl->PathRect(ImVec2(x, y), ImVec2(x + tile, y + tile));
-            g.dl->PathFillConvex(kCheckLight);
-        }
-    }
-    g.dl->Flags = savedFlags;
+    SwitchTheme::DrawBackdrop(g.dl, g.display, seconds, g.s);
 }
 
 // Banner art shared with the Android launcher (res/drawable-*), resized and stored as raw RGBA so
@@ -365,10 +337,10 @@ ImTextureID ArtTexture(Art& art) {
 
 // Title block shared by every screen.
 void DrawHeader(const char* title, const char* subtitle) {
-    Text(64, 40, 40, kText, title);
-    g.dl->AddRectFilled(g.P(64, 94), g.P(64 + 56, 98), kAccent, 2.0f * g.s);
+    Text(64, 40, 40, Pal().text, title);
+    g.dl->AddRectFilled(g.P(64, 94), g.P(64 + 56, 98), Pal().accent, 2.0f * g.s);
     if (subtitle != nullptr && subtitle[0] != 0) {
-        Text(64, 106, 22, kMuted, subtitle);
+        Text(64, 106, 22, Pal().muted, subtitle);
     }
 }
 
@@ -378,16 +350,16 @@ struct Hint {
 };
 
 void DrawFooter(const std::vector<Hint>& hints, const std::string& rightText) {
-    g.dl->AddLine(g.P(64, 650), g.P(1216, 650), kBorder, 1.0f * g.s);
+    g.dl->AddLine(g.P(64, 650), g.P(1216, 650), Pal().border, 1.0f * g.s);
     float x = 64;
     for (const Hint& hint : hints) {
-        Text(x, 664, 26, kText, Glyph(hint.button));
+        Text(x, 664, 26, Pal().text, Glyph(hint.button));
         x += TextWidth(26, Glyph(hint.button)) / g.s + 10;
-        Text(x, 667, 20, kMuted, hint.label);
+        Text(x, 667, 20, Pal().muted, hint.label);
         x += TextWidth(20, hint.label) / g.s + 34;
     }
     if (!rightText.empty()) {
-        TextRight(1216, 667, 20, kMuted, rightText.c_str());
+        TextRight(1216, 667, 20, Pal().muted, rightText.c_str());
     }
 }
 
@@ -414,28 +386,32 @@ bool Button(const char* id, const char* label, const char* sub, float x, float y
     const ImVec2 b = ImGui::GetItemRectMax();
     const float radius = 16.0f * g.s;
 
-    ImU32 fill = kPanel;
-    ImU32 textColor = kText;
-    ImU32 subColor = kMuted;
+    ImU32 fill = Pal().panel;
+    ImU32 textColor = Pal().text;
+    ImU32 subColor = Pal().muted;
     if (!enabled) {
         fill = IM_COL32(0x2A, 0x2A, 0x2A, 255);
         textColor = IM_COL32(0x77, 0x77, 0x77, 255);
         subColor = IM_COL32(0x66, 0x66, 0x66, 255);
     } else if (tone == Tone::Primary) {
-        fill = active ? kAccentHi : kAccent;
+        fill = active ? Pal().accentHi : Pal().accent;
         subColor = IM_COL32(222, 235, 255, 255);
+        if (!Pal().classic) {
+            textColor = SwitchTheme::TextOn(fill);
+            subColor = SwitchTheme::WithAlpha(textColor, 0.82f);
+        }
     } else if (tone == Tone::Danger) {
-        fill = active ? kBad : kBadDark;
+        fill = active ? Pal().bad : Pal().badDark;
         subColor = IM_COL32(255, 214, 210, 255);
     } else {
-        fill = active ? kPanelHi : kPanel;
+        fill = active ? Pal().panelHi : Pal().panel;
     }
-    g.dl->AddRectFilled(a, b, fill, radius);
+    SwitchTheme::FillSurface(g.dl, a, b, fill, radius, enabled && tone != Tone::Normal, active);
     if (active) {
         g.dl->AddRect(ImVec2(a.x - 3 * g.s, a.y - 3 * g.s), ImVec2(b.x + 3 * g.s, b.y + 3 * g.s),
-                      tone == Tone::Danger ? kBad : IM_COL32(255, 255, 255, 235), radius + 3 * g.s, 0, 3.0f * g.s);
+                      tone == Tone::Danger ? Pal().bad : IM_COL32(255, 255, 255, 235), radius + 3 * g.s, 0, 3.0f * g.s);
     } else if (enabled && tone == Tone::Normal) {
-        g.dl->AddRect(a, b, kBorder, radius, 0, 1.0f * g.s);
+        g.dl->AddRect(a, b, Pal().border, radius, 0, 1.0f * g.s);
     }
     const bool hasSub = sub != nullptr && sub[0] != 0;
     const float labelY = hasSub ? y + h * 0.5f - 31 : y + h * 0.5f - 15;
@@ -524,18 +500,26 @@ bool GreyButton(const char* id, const char* label, float x, float y, float w, fl
     const ImVec2 a = ImGui::GetItemRectMin();
     const ImVec2 b = ImGui::GetItemRectMax();
     const float radius = 14.0f * g.s;
-    const ImU32 top = active ? IM_COL32(0x78, 0x78, 0x78, 255) : IM_COL32(0x5A, 0x5A, 0x5A, 255);
-    const ImU32 bottom = active ? IM_COL32(0x52, 0x52, 0x52, 255) : IM_COL32(0x3A, 0x3A, 0x3A, 255);
-    g.dl->AddRectFilled(ImVec2(a.x, a.y + 4 * g.s), ImVec2(b.x, b.y + 4 * g.s), IM_COL32(0, 0, 0, 80), radius);
-    const int firstVertex = g.dl->VtxBuffer.Size;
-    g.dl->AddRectFilled(a, b, IM_COL32_WHITE, radius);
-    ImGui::ShadeVertsLinearColorGradientKeepAlpha(g.dl, firstVertex, g.dl->VtxBuffer.Size, a, ImVec2(a.x, b.y), top,
-                                                  bottom);
+    if (Pal().classic) {
+        const ImU32 top = active ? IM_COL32(0x78, 0x78, 0x78, 255) : IM_COL32(0x5A, 0x5A, 0x5A, 255);
+        const ImU32 bottom = active ? IM_COL32(0x52, 0x52, 0x52, 255) : IM_COL32(0x3A, 0x3A, 0x3A, 255);
+        g.dl->AddRectFilled(ImVec2(a.x, a.y + 4 * g.s), ImVec2(b.x, b.y + 4 * g.s), IM_COL32(0, 0, 0, 80), radius);
+        const int firstVertex = g.dl->VtxBuffer.Size;
+        g.dl->AddRectFilled(a, b, IM_COL32_WHITE, radius);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(g.dl, firstVertex, g.dl->VtxBuffer.Size, a, ImVec2(a.x, b.y), top,
+                                                      bottom);
+    } else {
+        if (SwitchTheme::Current().look == SwitchTheme::Look::Flat || SwitchTheme::Current().look == SwitchTheme::Look::Skeuo) {
+            g.dl->AddRectFilled(ImVec2(a.x, a.y + 4 * g.s), ImVec2(b.x, b.y + 4 * g.s), IM_COL32(0, 0, 0, 80), radius);
+        }
+        SwitchTheme::FillSurface(g.dl, a, b, active ? Pal().panelHi : Pal().panel, radius, false, active);
+    }
     if (active) {
         g.dl->AddRect(ImVec2(a.x - 3 * g.s, a.y - 3 * g.s), ImVec2(b.x + 3 * g.s, b.y + 3 * g.s),
                       IM_COL32(255, 255, 255, 235), radius + 3 * g.s, 0, 3.0f * g.s);
     }
-    TextCentered(x + w * 0.5f, y + h * 0.5f - 12, 21, active ? IM_COL32_WHITE : IM_COL32(0xDD, 0xDD, 0xDD, 255), label);
+    const ImU32 greyText = Pal().classic ? (active ? IM_COL32_WHITE : IM_COL32(0xDD, 0xDD, 0xDD, 255)) : Pal().text;
+    TextCentered(x + w * 0.5f, y + h * 0.5f - 12, 21, greyText, label);
     return pressed;
 }
 
@@ -543,7 +527,7 @@ bool GreyButton(const char* id, const char* label, float x, float y, float w, fl
 // State
 // ---------------------------------------------------------------------------------------------
 
-enum class Screen { Home, Import, Dialog, Progress, Done, Browse, RetroDialog, RetroProgress, Mods, Mii };
+enum class Screen { Home, Import, Dialog, Progress, Done, Browse, RetroDialog, RetroProgress, Mods, Mii, Theme };
 
 struct BrowseEntry {
     std::string name;
@@ -554,7 +538,12 @@ struct BrowseEntry {
     DiscImage disc;  // valid when isDisc
 };
 
+constexpr const char* kThemeFile = "sdmc:/switch/WiiCompiled/theme.json";
+constexpr const char* kThemeFolder = "sdmc:/switch/WiiCompiled/Themes";
+
 struct Ui {
+    std::vector<SwitchTheme::Theme> themes;  // presets first, then theme files found in the Themes folder
+    bool themesLoaded = false;
     Screen screen = Screen::Home;
     bool focusPending = true;
     // Highlight position: index among this frame's selectable items, in drawing order.
@@ -613,7 +602,7 @@ struct Ui {
 
     // Transient message above the footer
     std::string message;
-    ImU32 messageColor = kWarn;
+    ImU32 messageColor = Pal().warn;
     Clock::time_point messageUntil{};
 };
 
@@ -637,7 +626,7 @@ int SelectedItem() {
     return g_ui->sel;
 }
 
-void Notify(Ui& ui, const std::string& text, ImU32 color = kWarn, int seconds = 5) {
+void Notify(Ui& ui, const std::string& text, ImU32 color = Pal().warn, int seconds = 5) {
     ui.message = text;
     ui.messageColor = color;
     ui.messageUntil = Clock::now() + std::chrono::seconds(seconds);
@@ -737,11 +726,11 @@ void DrawHome(Ui& ui) {
     TextCentered(640, 98, 20, IM_COL32(0xDD, 0xDD, 0xDD, 230), "Kart Channel");
 
     const char* status = "Import your own Mario Kart Wii (PAL) disc image to get started.";
-    ImU32 dot = kWarn;
+    ImU32 dot = Pal().warn;
     switch (ui.dataState) {
     case DataState::Ready:
         status = "Mario Kart Wii (PAL) is ready to play.";
-        dot = kGood;
+        dot = Pal().good;
         break;
     case DataState::Partial:
         status = "A previous import did not complete. Import again to finish it.";
@@ -757,12 +746,12 @@ void DrawHome(Ui& ui) {
             status = "Mario Kart Wii (PAL) and the Retro Rewind pack are ready.";
         } else {
             status = "The Retro Rewind pack is not on the SD card yet. Select the banner to download it.";
-            dot = kWarn;
+            dot = Pal().warn;
         }
     }
     if (appletMode) {
         status = kAppletModeNotice;
-        dot = kBad;
+        dot = Pal().bad;
     }
 
     const auto openImport = [&ui] {
@@ -778,7 +767,7 @@ void DrawHome(Ui& ui) {
     if (!retroRewind) {
         if (BannerButton("##play", g_baseBanner, bx, y, bw, bh, installed ? nullptr : "Install with ISO/WBFS")) {
             if (installed && appletMode) {
-                Notify(ui, kAppletModeNotice, kBad, 8);
+                Notify(ui, kAppletModeNotice, Pal().bad, 8);
             } else if (installed) {
                 ui.starting = true;
             } else {
@@ -804,7 +793,7 @@ void DrawHome(Ui& ui) {
                     Notify(ui, "Install Mario Kart Wii first.");
                 }
             } else if (appletMode) {
-                Notify(ui, kAppletModeNotice, kBad, 8);
+                Notify(ui, kAppletModeNotice, Pal().bad, 8);
             } else if (QueueRetroRewind()) {
                 ui.quit = true;
             } else {
@@ -824,7 +813,7 @@ void DrawHome(Ui& ui) {
         }
         if (BannerButton("##play", g_retroBanner, bx, y, bw, bh, locked)) {
             if (locked == nullptr && appletMode) {
-                Notify(ui, kAppletModeNotice, kBad, 8);
+                Notify(ui, kAppletModeNotice, Pal().bad, 8);
             } else if (locked == nullptr) {
                 ui.starting = true;
             } else if (!installed) {
@@ -860,7 +849,11 @@ void DrawHome(Ui& ui) {
         ui.focusName.clear();
     }
     y += gstep;
-    if (GreyButton("##quit", "Quit", gx, y, gw, gh)) {
+    if (GreyButton("##theme", "Theme...", gx, y, half, gh)) {
+        ui.themesLoaded = false;
+        Go(ui, Screen::Theme);
+    }
+    if (GreyButton("##quit", "Quit", gx2, y, half, gh)) {
         ui.quit = true;
     }
     y += gstep + 6;
@@ -896,12 +889,12 @@ bool ListRow(const char* id, float width, float height, ImU32 stripe, const char
     const ImVec2 a = ImGui::GetItemRectMin();
     const ImVec2 b = ImGui::GetItemRectMax();
     const float radius = 14.0f * g.s;
-    g.dl->AddRectFilled(a, b, active ? kPanelHi : kPanel, radius);
+    SwitchTheme::FillSurface(g.dl, a, b, active ? Pal().panelHi : Pal().panel, radius, false, active);
     if (active) {
         g.dl->AddRect(ImVec2(a.x - 2 * g.s, a.y - 2 * g.s), ImVec2(b.x + 2 * g.s, b.y + 2 * g.s),
                       IM_COL32(255, 255, 255, 235), radius + 2 * g.s, 0, 3.0f * g.s);
     } else {
-        g.dl->AddRect(a, b, kBorder, radius, 0, 1.0f * g.s);
+        g.dl->AddRect(a, b, Pal().border, radius, 0, 1.0f * g.s);
     }
     if (stripe != 0) {
         g.dl->AddRectFilled(ImVec2(a.x + 14 * g.s, a.y + 16 * g.s), ImVec2(a.x + 20 * g.s, b.y - 16 * g.s), stripe,
@@ -912,17 +905,17 @@ bool ListRow(const char* id, float width, float height, ImU32 stripe, const char
     const float rightWidth = (rightTop != nullptr ? std::max(TextWidth(24, rightTop), TextWidth(18, rightBottom ? rightBottom : "")) / g.s : 0.0f) + 24;
     const float textWidth = width - (left - (a.x - g.ox) / g.s) - rightWidth - 28;
     const std::string fitTitle = Fit(28, title, textWidth, false);
-    Text(left, top + 14, 28, kText, fitTitle.c_str());
+    Text(left, top + 14, 28, Pal().text, fitTitle.c_str());
     if (!detail.empty()) {
         const std::string fitDetail = Fit(19, detail, textWidth, true);
-        Text(left, top + 54, 19, kMuted, fitDetail.c_str());
+        Text(left, top + 54, 19, Pal().muted, fitDetail.c_str());
     }
     const float rightEdge = (b.x - g.ox) / g.s - 26;
     if (rightTop != nullptr) {
-        TextRight(rightEdge, top + 16, 24, kText, rightTop);
+        TextRight(rightEdge, top + 16, 24, Pal().text, rightTop);
     }
     if (rightBottom != nullptr) {
-        TextRight(rightEdge, top + 54, 18, kMuted, rightBottom);
+        TextRight(rightEdge, top + 54, 18, Pal().muted, rightBottom);
     }
     return pressed;
 }
@@ -940,7 +933,7 @@ void DrawImport(Ui& ui) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 12.0f * g.s));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8.0f * g.s);
     ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, kBorder);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, Pal().border);
     ImGui::BeginChild("##images", g.Sz(1152, 462), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav);
 
@@ -951,20 +944,20 @@ void DrawImport(Ui& ui) {
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const float baseY = (origin.y) / g.s;
         const float lx = 64 + 8;
-        Text(lx, baseY + 2, 28, kText, "No disc images found");
-        Text(lx, baseY + 44, 21, kMuted, "Copy your Mario Kart Wii (PAL) .wbfs or .iso file to the SD card,");
-        Text(lx, baseY + 74, 21, kMuted, "for example into /wbfs or /switch/WiiCompiled, then open this screen again.");
-        Text(lx, baseY + 104, 21, kMuted, "Or use Browse below to pick a file stored anywhere on the card.");
+        Text(lx, baseY + 2, 28, Pal().text, "No disc images found");
+        Text(lx, baseY + 44, 21, Pal().muted, "Copy your Mario Kart Wii (PAL) .wbfs or .iso file to the SD card,");
+        Text(lx, baseY + 74, 21, Pal().muted, "for example into /wbfs or /switch/WiiCompiled, then open this screen again.");
+        Text(lx, baseY + 104, 21, Pal().muted, "Or use Browse below to pick a file stored anywhere on the card.");
         ImGui::Dummy(g.Sz(width, 148));
     }
     for (size_t i = 0; i < ui.images.size(); ++i) {
         const DiscImage& image = ui.images[i];
         ImGui::PushID(static_cast<int>(i));
         std::string title;
-        ImU32 stripe = kBad;
+        ImU32 stripe = Pal().bad;
         if (image.Supported()) {
             title = "Mario Kart Wii (PAL)";
-            stripe = kGood;
+            stripe = Pal().good;
         } else if (image.gameId.empty()) {
             title = "Not a readable Wii disc image";
         } else {
@@ -985,7 +978,7 @@ void DrawImport(Ui& ui) {
             focusFirst = false;
         }
     }
-    if (ListRow("##browse", width, 92, kAccent, "Browse the SD card...", "Pick a disc image stored somewhere else",
+    if (ListRow("##browse", width, 92, Pal().accent, "Browse the SD card...", "Pick a disc image stored somewhere else",
                 nullptr, nullptr, focusFirst)) {
         Go(ui, Screen::Browse);
         ui.entriesLoaded = false;
@@ -1036,20 +1029,20 @@ void BeginInstall(Ui& ui) {
 
 void DrawDialog(Ui& ui) {
     const float x = 200, y = 150, w = 880, h = 380;
-    g.dl->AddRectFilled(g.P(x, y), g.P(x + w, y + h), kPanel, 22.0f * g.s);
-    g.dl->AddRect(g.P(x, y), g.P(x + w, y + h), kBorder, 22.0f * g.s, 0, 1.0f * g.s);
+    SwitchTheme::FillSurface(g.dl, g.P(x, y), g.P(x + w, y + h), Pal().panel, 22.0f * g.s, false, false);
+    g.dl->AddRect(g.P(x, y), g.P(x + w, y + h), Pal().border, 22.0f * g.s, 0, 1.0f * g.s);
 
-    Text(x + 44, y + 40, 38, kText, "Install Mario Kart Wii?");
+    Text(x + 44, y + 40, 38, Pal().text, "Install Mario Kart Wii?");
     const std::string fit1 = Fit(24, ShortPath(ui.pendingImage.parts[0]), w - 88, true);
-    Text(x + 44, y + 110, 24, kText, fit1.c_str());
+    Text(x + 44, y + 110, 24, Pal().text, fit1.c_str());
     const std::string line2 = ui.dataState == DataState::Missing
                                   ? Fmt("Unpacks to %s and uses about 2.7 GB.", ShortPath(ui.dataRoot.string()).c_str())
                                   : Fmt("Unpacks over %s; little extra space is needed.", ShortPath(ui.dataRoot.string()).c_str());
     const std::string fit2 = Fit(21, line2, w - 88, false);
-    Text(x + 44, y + 154, 21, kMuted, fit2.c_str());
+    Text(x + 44, y + 154, 21, Pal().muted, fit2.c_str());
     const char* line3 = ui.dataState == DataState::Ready ? "This replaces the game data that is already installed."
                                                          : "It takes about 6 minutes. Keep the console on.";
-    TextFit(x + 44, y + 190, 21, kMuted, line3, w - 88);
+    TextFit(x + 44, y + 190, 21, Pal().muted, line3, w - 88);
 
     const float by = y + h - 112;
     if (ui.focusPending) {
@@ -1078,7 +1071,7 @@ void DrawProgressBar(float x, float y, float w, float h, double fraction) {
     g.dl->AddRectFilled(g.P(x, y), g.P(x + w, y + h), IM_COL32(0x2A, 0x2A, 0x2A, 255), radius * g.s);
     const float fill = static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * w;
     if (fill > 1.0f) {
-        g.dl->AddRectFilled(g.P(x, y), g.P(x + std::max(fill, h), y + h), kAccent, radius * g.s);
+        g.dl->AddRectFilled(g.P(x, y), g.P(x + std::max(fill, h), y + h), Pal().accent, radius * g.s);
     }
 }
 
@@ -1104,7 +1097,7 @@ void DrawProgressBody(Ui& ui, uint64_t done, uint64_t total) {
 
     char percent[16];
     std::snprintf(percent, sizeof(percent), "%d%%", static_cast<int>(fraction * 100.0));
-    TextCentered(640, 190, 84, kText, total != 0 ? percent : "...");
+    TextCentered(640, 190, 84, Pal().text, total != 0 ? percent : "...");
     DrawProgressBar(160, 320, 960, 34, fraction);
 
     char line[96];
@@ -1113,13 +1106,13 @@ void DrawProgressBody(Ui& ui, uint64_t done, uint64_t total) {
     } else {
         std::snprintf(line, sizeof(line), "Preparing...");
     }
-    TextCentered(640, 376, 26, kText, line);
+    TextCentered(640, 376, 26, Pal().text, line);
     if (bytesPerSecond > 0.0 && total > done) {
         const int eta = static_cast<int>(static_cast<double>(total - done) / bytesPerSecond);
         std::snprintf(line, sizeof(line), "%.1f MB/s  -  about %d:%02d left", bytesPerSecond / 1e6, eta / 60, eta % 60);
-        TextCentered(640, 418, 21, kMuted, line);
+        TextCentered(640, 418, 21, Pal().muted, line);
     }
-    TextCentered(640, 540, 21, kWarn, "Keep the console on and leave the SD card in.");
+    TextCentered(640, 540, 21, Pal().warn, "Keep the console on and leave the SD card in.");
 }
 
 void DrawProgress(Ui& ui) {
@@ -1194,19 +1187,19 @@ void BeginRetroDownload(Ui& ui) {
 
 void DrawRetroDialog(Ui& ui) {
     const float x = 200, y = 150, w = 880, h = 380;
-    g.dl->AddRectFilled(g.P(x, y), g.P(x + w, y + h), kPanel, 22.0f * g.s);
-    g.dl->AddRect(g.P(x, y), g.P(x + w, y + h), kBorder, 22.0f * g.s, 0, 1.0f * g.s);
+    SwitchTheme::FillSurface(g.dl, g.P(x, y), g.P(x + w, y + h), Pal().panel, 22.0f * g.s, false, false);
+    g.dl->AddRect(g.P(x, y), g.P(x + w, y + h), Pal().border, 22.0f * g.s, 0, 1.0f * g.s);
 
     const bool resume = FileExists(kRetroRewindPartialDir);
-    Text(x + 44, y + 40, 38, kText, ui.retroRewindPack ? "Download Retro Rewind again?" : "Download Retro Rewind?");
+    Text(x + 44, y + 40, 38, Pal().text, ui.retroRewindPack ? "Download Retro Rewind again?" : "Download Retro Rewind?");
     const std::string line1 = Fmt("Version %s, straight from the official Retro Rewind server.", RetroRewindDownload::PinnedVersion());
-    TextFit(x + 44, y + 110, 24, kText, line1.c_str(), w - 88);
-    TextFit(x + 44, y + 154, 21, kMuted,
+    TextFit(x + 44, y + 110, 24, Pal().text, line1.c_str(), w - 88);
+    TextFit(x + 44, y + 154, 21, Pal().muted,
             resume ? "Continues the download that was started before."
                    : "About 1.8 GB to download; needs Wi-Fi and 2.3 GB free on the SD card.", w - 88);
-    TextFit(x + 44, y + 190, 21, kMuted, "It can take 10 to 30 minutes. Keep the console on.", w - 88);
+    TextFit(x + 44, y + 190, 21, Pal().muted, "It can take 10 to 30 minutes. Keep the console on.", w - 88);
     if (ui.retroRewindPack) {
-        TextFit(x + 44, y + 226, 21, kMuted, "The pack you have now stays in use until the new one is complete.", w - 88);
+        TextFit(x + 44, y + 226, 21, Pal().muted, "The pack you have now stays in use until the new one is complete.", w - 88);
     }
 
     const float by = y + h - 112;
@@ -1231,9 +1224,9 @@ void DrawRetroProgress(Ui& ui) {
     DrawHeader("Downloading Retro Rewind", RetroRewindDownload::PinnedVersion());
     DrawProgressBody(ui, ui.retroJob ? ui.retroJob->BytesDone() : 0, ui.retroJob ? ui.retroJob->BytesTotal() : 0);
     if (ui.retroStopping) {
-        TextCentered(640, 470, 24, kText, "Stopping...");
+        TextCentered(640, 470, 24, Pal().text, "Stopping...");
     } else if (ui.retroJob && ui.retroJob->Reconnecting()) {
-        TextCentered(640, 470, 24, kWarn, "Connection lost. Trying again...");
+        TextCentered(640, 470, 24, Pal().warn, "Connection lost. Trying again...");
     }
 
     if (g_in.back && ui.retroJob && !ui.retroStopping) {
@@ -1258,7 +1251,7 @@ void DrawDone(Ui& ui) {
     DrawHeader(ui.resultOk ? "Installed" : retro ? "Download not finished" : "Install failed", nullptr);
 
     // Status badge.
-    const ImU32 color = ui.resultOk ? kGood : kBad;
+    const ImU32 color = ui.resultOk ? Pal().good : Pal().bad;
     g.dl->AddCircleFilled(g.P(640, 220), 56.0f * g.s, color);
     if (ui.resultOk) {
         g.dl->AddPolyline(std::array<ImVec2, 3>{g.P(614, 222), g.P(634, 244), g.P(670, 198)}.data(), 3,
@@ -1268,7 +1261,7 @@ void DrawDone(Ui& ui) {
         g.dl->AddLine(g.P(664, 196), g.P(616, 244), IM_COL32(255, 255, 255, 255), 9.0f * g.s);
     }
     if (ui.resultOk) {
-        TextCentered(640, 296, 34, kText, retro ? "Retro Rewind is ready." : "Mario Kart Wii is ready to play.");
+        TextCentered(640, 296, 34, Pal().text, retro ? "Retro Rewind is ready." : "Mario Kart Wii is ready to play.");
     } else {
         // Wrap the message over two lines.
         std::string message = ui.resultMessage;
@@ -1282,10 +1275,10 @@ void DrawDone(Ui& ui) {
             second = message.substr(cut + 1);
             message = message.substr(0, cut);
         }
-        TextCentered(640, 296, 24, kText, message.c_str());
+        TextCentered(640, 296, 24, Pal().text, message.c_str());
         if (!second.empty()) {
             const std::string fit = Fit(24, second, 1100, false);
-            TextCentered(640, 332, 24, kText, fit.c_str());
+            TextCentered(640, 332, 24, Pal().text, fit.c_str());
         }
     }
 
@@ -1355,14 +1348,14 @@ void DrawMods(Ui& ui) {
     if (ui.zipJob) {
         DrawHeader("Mods", "Unpacking a mod that was copied over as a .zip file.");
         const std::string name = Fit(26, ui.zipName, 1000, false);
-        TextCentered(640, 150, 26, kText, name.c_str());
+        TextCentered(640, 150, 26, Pal().text, name.c_str());
         DrawProgressBody(ui, ui.zipJob->BytesDone(), ui.zipJob->BytesTotal());
         if (ui.zipJob->Finished()) {
             const std::string error = ui.zipJob->Finish();
             ui.zipJob.reset();
             if (!error.empty()) {
                 ui.zipFailed.push_back(ui.zipName);
-                Notify(ui, ui.zipName + ": " + error, kWarn, 10);
+                Notify(ui, ui.zipName + ": " + error, Pal().warn, 10);
             } else {
                 ui.modsChanged = true;
             }
@@ -1390,9 +1383,9 @@ void DrawMods(Ui& ui) {
     DrawHeader("Mods", "Folders in /switch/WiiCompiled/Mods. The one at the top wins when two change the same file.");
 
     if (ui.mods.empty()) {
-        TextCentered(640, 250, 28, kText, "No mods yet.");
-        TextCentered(640, 300, 21, kMuted, "Copy each mod, as a .zip or as its folder (the one with \"riivolution\" inside),");
-        TextCentered(640, 330, 21, kMuted, "into /switch/WiiCompiled/Mods on the SD card, then come back here.");
+        TextCentered(640, 250, 28, Pal().text, "No mods yet.");
+        TextCentered(640, 300, 21, Pal().muted, "Copy each mod, as a .zip or as its folder (the one with \"riivolution\" inside),");
+        TextCentered(640, 330, 21, Pal().muted, "into /switch/WiiCompiled/Mods on the SD card, then come back here.");
         ui.focusPending = false;
         if (g_in.back) {
             Go(ui, Screen::Home);
@@ -1450,7 +1443,7 @@ void DrawMods(Ui& ui) {
         if (ui.modDeleteArmed == current.name) {
             const std::string name = current.name;
             if (SwitchMods::Delete(current)) {
-                Notify(ui, Fmt("Deleted %s.", name.c_str()), kGood);
+                Notify(ui, Fmt("Deleted %s.", name.c_str()), Pal().good);
             } else {
                 Notify(ui, Fmt("Could not delete %s.", name.c_str()));
             }
@@ -1458,20 +1451,132 @@ void DrawMods(Ui& ui) {
             ui.modsChanged = true;
         } else {
             ui.modDeleteArmed = current.name;
-            Notify(ui, Fmt("Press Y again to delete %s from the SD card.", current.name.c_str()), kWarn, 4);
+            Notify(ui, Fmt("Press Y again to delete %s from the SD card.", current.name.c_str()), Pal().warn, 4);
         }
     } else if (g_in.moveY != 0) {
         ui.modDeleteArmed.clear();
     }
     if (g_in.back) {
         if (ui.modsChanged) {
-            Notify(ui, "Mod changes apply the next time the game starts.", kGood);
+            Notify(ui, "Mod changes apply the next time the game starts.", Pal().good);
             ui.modsChanged = false;
         }
         Go(ui, Screen::Home);
     }
     DrawMessage(ui);
     DrawFooter({{'A', "On / off"}, {'X', "Move up"}, {'Y', "Delete"}, {'B', "Back"}}, FreeSpaceText());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------------------------
+
+const char* LookName(SwitchTheme::Look look) {
+    switch (look) {
+    case SwitchTheme::Look::Glass: return "Glass";
+    case SwitchTheme::Look::Aero: return "Aero";
+    case SwitchTheme::Look::Skeuo: return "Skeuomorphic";
+    default: return "Flat";
+    }
+}
+
+void LoadThemeList(Ui& ui) {
+    ui.themes = SwitchTheme::Presets();
+    std::error_code ec;
+    if (fs::is_directory(kThemeFolder, ec)) {
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::directory_iterator(kThemeFolder, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".json" &&
+                entry.file_size(ec) < 6'000'000) {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path& file : files) {
+            if (ui.themes.size() >= 60) {
+                break;
+            }
+            std::ifstream in(file, std::ios::binary);
+            std::ostringstream text;
+            text << in.rdbuf();
+            SwitchTheme::Theme theme;
+            if (SwitchTheme::ParseThemeJson(text.str(), &theme)) {
+                theme.id = "file:" + file.filename().string();
+                ui.themes.push_back(theme);
+            }
+        }
+    }
+    ui.themesLoaded = true;
+}
+
+void DrawTheme(Ui& ui) {
+    if (!ui.themesLoaded) {
+        LoadThemeList(ui);
+    }
+    DrawHeader("Theme", "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.");
+    if (ui.focusPending) {
+        const auto& current = SwitchTheme::Current();
+        ui.sel = 0;
+        for (size_t i = 0; i < ui.themes.size(); ++i) {
+            if (ui.themes[i].id == current.id && ui.themes[i].name == current.name) {
+                ui.sel = static_cast<int>(i);
+            }
+        }
+        ui.focusPending = false;
+    }
+    const int count = static_cast<int>(ui.themes.size());
+    const int sel = std::clamp(ui.sel, 0, std::max(0, count - 1));
+    constexpr int kRows = 6;
+    const int first = std::clamp(sel - kRows / 2, 0, std::max(0, count - kRows));
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    float y = 150;
+    int chosen = -1;
+    const auto& current = SwitchTheme::Current();
+    for (int i = first; i < std::min(count, first + kRows); ++i) {
+        const SwitchTheme::Theme& theme = ui.themes[static_cast<size_t>(i)];
+        const bool isCurrent = theme.id == current.id && theme.name == current.name;
+        const std::string label = Fit(30, theme.name, 700, false);
+        std::string sub = i18n::Tr(LookName(theme.look));
+        if (isCurrent) {
+            sub += "  -  ";
+            sub += i18n::Tr("In use");
+        }
+        ImGui::PushID(i);
+        if (Button("##theme", label.c_str(), sub.c_str(), 160, y, 960, 62, isCurrent ? Tone::Primary : Tone::Normal)) {
+            chosen = i;
+        }
+        // Colour chips: the two background colours and the accent.
+        const float cx = 1070;
+        const struct { uint32_t rgb; float dx; } chips[] = {{theme.top, 0}, {theme.bottom, 26}, {theme.accent, 52}};
+        for (const auto& chip : chips) {
+            const ImU32 c = IM_COL32((chip.rgb >> 16) & 255, (chip.rgb >> 8) & 255, chip.rgb & 255, 255);
+            g.dl->AddCircleFilled(g.P(cx - 52 + chip.dx, y + 31), 10.0f * g.s, c);
+            g.dl->AddCircle(g.P(cx - 52 + chip.dx, y + 31), 10.0f * g.s, IM_COL32(255, 255, 255, 170), 0, 1.5f * g.s);
+        }
+        ImGui::PopID();
+        y += 68;
+    }
+    for (int i = first + kRows; i < count; ++i) {
+        NextItem(true);
+    }
+    if (chosen >= 0) {
+        SwitchTheme::Use(ui.themes[static_cast<size_t>(chosen)]);
+        std::error_code ec;
+        fs::create_directories(fs::path(kThemeFile).parent_path(), ec);
+        if (SwitchTheme::SaveFile(kThemeFile)) {
+            Notify(ui, Fmt("Theme: %s", ui.themes[static_cast<size_t>(chosen)].name.c_str()), Pal().good, 3);
+        } else {
+            Notify(ui, "The theme works now but could not be saved on the SD card.", Pal().warn, 6);
+        }
+        ui.sel = chosen;
+    }
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawMessage(ui);
+    DrawFooter({{'A', "Apply"}, {'B', "Back"}}, "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1484,7 +1589,7 @@ void DrawMii(Ui& ui) {
         RuntimeConfigFile::ApplicationDataDirectory() / "NAND" / "shared2" / "menu" / "FaceLib" / "RFL_DB.dat";
     const fs::path folder = "sdmc:/switch/WiiCompiled/Mii";
     const auto report = [&ui](const SwitchMiiData::Result& result) {
-        Notify(ui, result.message, result.ok ? kGood : kWarn, 8);
+        Notify(ui, result.message, result.ok ? Pal().good : Pal().warn, 8);
     };
 
     const float bx = 240, bw = 800, bh = 86;
@@ -1591,25 +1696,25 @@ void DrawEntryIcon(const BrowseEntry& e, ImVec2 topLeft, float size) {
     const ImVec2 b(a.x + size, a.y + size * 0.8f);
     if (e.isUp) {
         g.dl->AddTriangleFilled(ImVec2(a.x + size * 0.5f, a.y), ImVec2(a.x, a.y + size * 0.6f),
-                                ImVec2(a.x + size, a.y + size * 0.6f), kMuted);
+                                ImVec2(a.x + size, a.y + size * 0.6f), Pal().muted);
         g.dl->AddRectFilled(ImVec2(a.x + size * 0.35f, a.y + size * 0.55f), ImVec2(a.x + size * 0.65f, a.y + size * 0.9f),
-                            kMuted);
+                            Pal().muted);
     } else if (e.isDir) {
-        g.dl->AddRectFilled(ImVec2(a.x, a.y + size * 0.08f), ImVec2(a.x + size * 0.45f, a.y + size * 0.3f), kWarn,
+        g.dl->AddRectFilled(ImVec2(a.x, a.y + size * 0.08f), ImVec2(a.x + size * 0.45f, a.y + size * 0.3f), Pal().warn,
                             3.0f * g.s);
-        g.dl->AddRectFilled(ImVec2(a.x, a.y + size * 0.2f), b, kWarn, 4.0f * g.s);
+        g.dl->AddRectFilled(ImVec2(a.x, a.y + size * 0.2f), b, Pal().warn, 4.0f * g.s);
     } else if (e.isDisc) {
-        const ImU32 c = e.disc.Supported() ? kGood : kMuted;
+        const ImU32 c = e.disc.Supported() ? Pal().good : Pal().muted;
         const ImVec2 center(a.x + size * 0.5f, a.y + size * 0.5f);
         g.dl->AddCircleFilled(center, size * 0.5f, c);
-        g.dl->AddCircleFilled(center, size * 0.16f, kPanel);
+        g.dl->AddCircleFilled(center, size * 0.16f, Pal().panel);
     } else {
-        g.dl->AddRectFilled(ImVec2(a.x + size * 0.12f, a.y), ImVec2(a.x + size * 0.88f, a.y + size), kBorder,
+        g.dl->AddRectFilled(ImVec2(a.x + size * 0.12f, a.y), ImVec2(a.x + size * 0.88f, a.y + size), Pal().border,
                             4.0f * g.s);
         g.dl->AddRectFilled(ImVec2(a.x + size * 0.28f, a.y + size * 0.3f), ImVec2(a.x + size * 0.72f, a.y + size * 0.38f),
-                            kMuted);
+                            Pal().muted);
         g.dl->AddRectFilled(ImVec2(a.x + size * 0.28f, a.y + size * 0.5f), ImVec2(a.x + size * 0.72f, a.y + size * 0.58f),
-                            kMuted);
+                            Pal().muted);
     }
 }
 
@@ -1620,7 +1725,7 @@ void DrawBrowse(Ui& ui) {
     }
     DrawHeader("Browse SD card", nullptr);
     const std::string pathText = Fit(22, IsRoot(ui.cwd) ? "SD card" : "SD card" + ShortPath(ui.cwd), 1150, true);
-    Text(64, 106, 22, kMuted, pathText.c_str());
+    Text(64, 106, 22, Pal().muted, pathText.c_str());
 
     const float rowH = 64;
     const float gap = 8;
@@ -1628,7 +1733,7 @@ void DrawBrowse(Ui& ui) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, gap * g.s));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8.0f * g.s);
     ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, kBorder);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, Pal().border);
     ImGui::BeginChild("##browse", g.Sz(1152, 456), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav);
 
@@ -1673,7 +1778,7 @@ void DrawBrowse(Ui& ui) {
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             const float radius = 12.0f * g.s;
-            g.dl->AddRectFilled(a, b, active ? kPanelHi : kPanel, radius);
+            SwitchTheme::FillSurface(g.dl, a, b, active ? Pal().panelHi : Pal().panel, radius, false, active);
             if (active) {
                 g.dl->AddRect(ImVec2(a.x - 2 * g.s, a.y - 2 * g.s), ImVec2(b.x + 2 * g.s, b.y + 2 * g.s),
                               IM_COL32(255, 255, 255, 235), radius + 2 * g.s, 0, 3.0f * g.s);
@@ -1682,19 +1787,19 @@ void DrawBrowse(Ui& ui) {
             const float left = (a.x - g.ox) / g.s + 76;
             const float top = a.y / g.s;
             std::string right;
-            ImU32 rightColor = kMuted;
+            ImU32 rightColor = Pal().muted;
             if (e.isDisc) {
                 right = e.disc.Supported() ? Fmt("Mario Kart Wii (PAL)  -  %s", FormatBytes(e.disc.totalSize).c_str())
                                            : Fmt("Game ID %s  -  %s",
                                                  (e.disc.gameId.empty() ? std::string(i18n::Tr("unknown")) : e.disc.gameId).c_str(),
                                                  FormatBytes(e.disc.totalSize).c_str());
-                rightColor = e.disc.Supported() ? kGood : kMuted;
+                rightColor = e.disc.Supported() ? Pal().good : Pal().muted;
             } else if (!e.isDir) {
                 right = FormatBytes(e.size);
             }
             const float rightWidth = right.empty() ? 0.0f : TextWidth(20, right.c_str()) / g.s + 20;
             const std::string name = Fit(26, e.name, width - 76 - rightWidth - 28, false);
-            Text(left, top + 17, 26, e.isUp ? kMuted : kText, name.c_str());
+            Text(left, top + 17, 26, e.isUp ? Pal().muted : Pal().text, name.c_str());
             if (!right.empty()) {
                 TextRight((b.x - g.ox) / g.s - 24, top + 21, 20, rightColor, right.c_str());
             }
@@ -1714,7 +1819,7 @@ void DrawBrowse(Ui& ui) {
     ui.itemCounter = static_cast<int>(ui.entries.size());
     ui.enabled.assign(ui.entries.size(), 1);
     if (ui.entries.empty()) {
-        Text(64 + 8, 142 / 1.0f + 4, 24, kMuted, "This folder is empty.");
+        Text(64 + 8, 142 / 1.0f + 4, 24, Pal().muted, "This folder is empty.");
     }
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
@@ -1748,7 +1853,7 @@ void DrawBrowse(Ui& ui) {
             } else if (e.isDisc) {
                 Notify(ui, "Only PAL Mario Kart Wii (game ID RMCP01) is supported.");
             } else {
-                Notify(ui, "That is not a Wii disc image (.iso, .wbfs or .gcm).", kMuted);
+                Notify(ui, "That is not a Wii disc image (.iso, .wbfs or .gcm).", Pal().muted);
             }
             break;
         }
@@ -1843,6 +1948,7 @@ void DrawFrame(Ui& ui) {
         case Screen::RetroProgress: DrawRetroProgress(ui); break;
         case Screen::Mods: DrawMods(ui); break;
         case Screen::Mii: DrawMii(ui); break;
+        case Screen::Theme: DrawTheme(ui); break;
         }
         }
     }
@@ -1939,6 +2045,7 @@ bool SwitchRunLauncher() {
     if (ui.dataRoot.empty()) {
         return true;
     }
+    SwitchTheme::LoadFile(kThemeFile);
     RefreshData(ui);
     if (ui.dataState != DataState::Ready) {
         ui.images = SwitchImport::FindDiscImages();

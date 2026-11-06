@@ -897,6 +897,12 @@
   "Licenses": "Лицензии",
   "Miis": "Mii",
   "Mouth": "Рот",
-  "Nose": "Нос"
+  "Nose": "Нос",
+  "In use": "Используется",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "Выберите внешний вид лаунчера. Файлы тем с телефона кладите в /switch/WiiCompiled/Themes.",
+  "The theme works now but could not be saved on the SD card.": "Тема применена, но её не удалось сохранить на SD-карту.",
+  "Theme": "Тема",
+  "Theme...": "Тема...",
+  "Theme: %s": "Тема: %s"
  }
 }

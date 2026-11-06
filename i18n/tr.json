@@ -897,6 +897,12 @@
   "Licenses": "Lisanslar",
   "Miis": "Mii'ler",
   "Mouth": "Ağız",
-  "Nose": "Burun"
+  "Nose": "Burun",
+  "In use": "Kullanımda",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "Başlatıcı için bir görünüm seç. Telefondaki tema dosyalarını /switch/WiiCompiled/Themes klasörüne koy.",
+  "The theme works now but could not be saved on the SD card.": "Tema şimdi çalışıyor ama SD karta kaydedilemedi.",
+  "Theme": "Tema",
+  "Theme...": "Tema...",
+  "Theme: %s": "Tema: %s"
  }
 }

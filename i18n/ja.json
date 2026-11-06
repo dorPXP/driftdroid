@@ -897,6 +897,12 @@
   "Licenses": "ライセンス",
   "Miis": "Mii",
   "Mouth": "口",
-  "Nose": "鼻"
+  "Nose": "鼻",
+  "In use": "使用中",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "ランチャーの見た目を選びます。スマホのテーマファイルは /switch/WiiCompiled/Themes に入れてください。",
+  "The theme works now but could not be saved on the SD card.": "テーマは適用されましたが、SDカードに保存できませんでした。",
+  "Theme": "テーマ",
+  "Theme...": "テーマ...",
+  "Theme: %s": "テーマ: %s"
  }
 }

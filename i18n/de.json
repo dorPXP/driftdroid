@@ -897,6 +897,12 @@
   "Licenses": "Lizenzen",
   "Miis": "Miis",
   "Mouth": "Mund",
-  "Nose": "Nase"
+  "Nose": "Nase",
+  "In use": "In Benutzung",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "Wähle einen Look für den Launcher. Theme-Dateien vom Handy gehören nach /switch/WiiCompiled/Themes.",
+  "The theme works now but could not be saved on the SD card.": "Das Theme funktioniert jetzt, konnte aber nicht auf der SD-Karte gespeichert werden.",
+  "Theme": "Theme",
+  "Theme...": "Theme...",
+  "Theme: %s": "Theme: %s"
  }
 }

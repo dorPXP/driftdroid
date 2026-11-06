@@ -897,6 +897,12 @@
   "Licenses": "라이선스",
   "Miis": "Mii",
   "Mouth": "입",
-  "Nose": "코"
+  "Nose": "코",
+  "In use": "사용 중",
+  "Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.": "런처의 스타일을 고르세요. 휴대폰의 테마 파일은 /switch/WiiCompiled/Themes 에 넣으세요.",
+  "The theme works now but could not be saved on the SD card.": "테마는 지금 적용되지만 SD 카드에 저장하지 못했습니다.",
+  "Theme": "테마",
+  "Theme...": "테마...",
+  "Theme: %s": "테마: %s"
  }
 }

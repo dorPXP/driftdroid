@@ -170,3 +170,9 @@ Stick
 Tilt
 %s  -  priority %d of %d
 Opened from the Album: too little memory for the game. Start DriftDroid from its Home tile.
+Theme...
+Theme
+Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompiled/Themes.
+In use
+Theme: %s
+The theme works now but could not be saved on the SD card.
