@@ -690,6 +690,7 @@ struct Ui {
     bool retroResult = false;  // the result screen is showing a download, not a game import
     bool retroStopping = false;
     bool retroNetwork = false;
+    bool networkKeepsAwake = false;  // the console is kept from sleeping because of a download
     NifmRequest retroInternet{};
 
     // Browser
@@ -1507,8 +1508,14 @@ void DrawProgress(Ui& ui) {
 // Opens what a download needs and nothing else does: sockets, an internet request (so the console
 // keeps Wi-Fi up) and no auto-sleep. All of it is closed again when the download ends, because the
 // launcher may hand the process to another program, which must not inherit an open session.
-void OpenRetroNetwork(Ui& ui) {
+// Opens the network for the launcher. [keepAwake] stops the console sleeping meanwhile; a download needs
+// that, the passive Rooms and Ranks pages do not.
+void OpenRetroNetwork(Ui& ui, bool keepAwake = true) {
     if (ui.retroNetwork) {
+        if (keepAwake && !ui.networkKeepsAwake) {
+            appletSetAutoSleepDisabled(true);
+            ui.networkKeepsAwake = true;
+        }
         return;
     }
     socketInitializeDefault();
@@ -1517,7 +1524,10 @@ void OpenRetroNetwork(Ui& ui) {
             nifmRequestSubmit(&ui.retroInternet);
         }
     }
-    appletSetAutoSleepDisabled(true);
+    if (keepAwake) {
+        appletSetAutoSleepDisabled(true);
+        ui.networkKeepsAwake = true;
+    }
     ui.retroNetwork = true;
 }
 
@@ -1525,7 +1535,10 @@ void CloseRetroNetwork(Ui& ui) {
     if (!ui.retroNetwork) {
         return;
     }
-    appletSetAutoSleepDisabled(false);
+    if (ui.networkKeepsAwake) {
+        appletSetAutoSleepDisabled(false);
+        ui.networkKeepsAwake = false;
+    }
     nifmRequestClose(&ui.retroInternet);
     ui.retroInternet = NifmRequest{};
     nifmExit();
@@ -2504,7 +2517,7 @@ void StartRooms(Ui& ui, bool force) {
     if (fresh && !force) {
         return;
     }
-    OpenRetroNetwork(ui);
+    OpenRetroNetwork(ui, false);
     g_online.roomsState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
     g_online.roomsThread = std::thread(RoomsWorker);
 }
@@ -2518,7 +2531,7 @@ void StartRanks(Ui& ui, bool force) {
     if (fresh && !force) {
         return;
     }
-    OpenRetroNetwork(ui);
+    OpenRetroNetwork(ui, false);
     g_online.ranksState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
     g_online.ranksThread = std::thread(RanksWorker);
 }
@@ -2927,7 +2940,7 @@ void DrawProfile(Ui& ui) {
         const std::string vr = GroupDigits(lic.vr);
         ImGui::PushID(i);
         ImGui::SetCursorScreenPos(g.P(64, y));
-        ListRow("##license", 600, 76, 0, Renderable(lic.name).c_str(), std::string(i18n::Tr(lic.game.c_str())) + "  -  " + lic.code,
+        ListRow("##license", 600, 76, 0, Renderable(lic.name).c_str(), std::string(i18n::Tr(lic.game.c_str())) + (lic.code.empty() ? "" : "  -  " + lic.code),
                 vr.c_str(), "VR", false);
         ImGui::PopID();
         y += 82;
@@ -2938,7 +2951,7 @@ void DrawProfile(Ui& ui) {
     const SaveLicense& cur = g_licenses[static_cast<size_t>(sel)];
     DetailPanel(690, 128, 526, 484);
     Text(716, 142, 32, Pal().text, Fit(32, Renderable(cur.name), 470, false).c_str());
-    Text(716, 186, 21, Pal().muted, (std::string(i18n::Tr(cur.game.c_str())) + "  -  " + cur.code).c_str());
+    Text(716, 186, 21, Pal().muted, (std::string(i18n::Tr(cur.game.c_str())) + (cur.code.empty() ? "" : "  -  " + cur.code)).c_str());
     Text(716, 232, 50, Pal().warn, GroupDigits(cur.vr).c_str());
     Text(716, 290, 18, Pal().muted, "VR");
     Text(900, 232, 50, Pal().text, GroupDigits(cur.br).c_str());
@@ -3414,7 +3427,14 @@ bool SwitchRunLauncher() {
     // the network before anything else runs.
     ui.retroJob.reset();
     StopOnlineWorkers();
-    CloseRetroNetwork(ui);
+    if (ui.starting) {
+        // The game starts in this process and opens the network itself.
+        CloseRetroNetwork(ui);
+    } else if (ui.networkKeepsAwake) {
+        appletSetAutoSleepDisabled(false);
+    }
+    // Quitting to the homebrew menu leaves the network as it is; the process ending closes it, as the
+    // HOME-menu exit already does.
     launcherIo.ConfigFlags = savedConfigFlags;
     g_ui = nullptr;
     g_in = PadInput{};
