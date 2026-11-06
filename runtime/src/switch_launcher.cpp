@@ -147,6 +147,86 @@ void UpdateHeld(Dir d) {
     g_in.held[d] = now;
 }
 
+// One finger: kind 0 = down, 1 = move, 2 = up; nx and ny run 0..1 across the screen.
+void TouchEvent(int kind, float nx, float ny) {
+    ImGuiIO& io = ImGui::GetIO();
+    const float x = nx * io.DisplaySize.x;
+    const float y = ny * io.DisplaySize.y;
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    if (kind == 0) {
+        g_touch = TouchState{};
+        g_touch.down = true;
+        g_touch.lastY = y;
+        g_touch.startX = x;
+        g_touch.startY = y;
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, true);
+    } else if (kind == 1) {
+        io.AddMousePosEvent(x, y);
+        if (g_touch.down && !g_touchNoScroll) {
+            const float unit = std::max(0.25f, io.DisplaySize.y / 720.0f);
+            g_touch.carry += y - g_touch.lastY;
+            if (g_touch.scrolling || std::fabs(y - g_touch.startY) > 28.0f * unit) {
+                g_touch.scrolling = true;
+                const float row = 78.0f * unit;
+                while (g_touch.carry > row) {
+                    g_touch.carry -= row;
+                    --g_in.touchSteps;  // finger down = content down = highlight up
+                }
+                while (g_touch.carry < -row) {
+                    g_touch.carry += row;
+                    ++g_in.touchSteps;
+                }
+            }
+        }
+        g_touch.lastY = y;
+    } else {
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, false);
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        g_touch.down = false;
+    }
+}
+
+// SDL has no touch screen driver on the Switch, so the screen is read here through libnx.
+// Handheld mode only; the panel reports 1280 x 720 whatever the output size.
+void PollTouchScreen() {
+    static bool inited = false;
+    static bool touching = false;
+    static u32 fingerId = 0;
+    static float lastNx = 0.0f, lastNy = 0.0f;
+    if (!inited) {
+        hidInitializeTouchScreen();
+        inited = true;
+    }
+    HidTouchScreenState state{};
+    hidGetTouchScreenStates(&state, 1);
+    // Follow the finger that started the touch; ignore the others.
+    int pick = -1;
+    for (int i = 0; i < state.count; ++i) {
+        if (!touching || state.touches[i].finger_id == fingerId) {
+            pick = i;
+            break;
+        }
+    }
+    if (pick < 0) {
+        if (touching) {
+            touching = false;
+            TouchEvent(2, lastNx, lastNy);
+        }
+        return;
+    }
+    lastNx = state.touches[pick].x / 1280.0f;
+    lastNy = state.touches[pick].y / 720.0f;
+    if (!touching) {
+        touching = true;
+        fingerId = state.touches[pick].finger_id;
+        TouchEvent(0, lastNx, lastNy);
+    } else {
+        TouchEvent(1, lastNx, lastNy);
+    }
+}
+
 // Called for every SDL event while the launcher is open.
 void FeedInput(const SDL_Event& event) {
     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
@@ -165,45 +245,12 @@ void FeedInput(const SDL_Event& event) {
         case SDL_GAMEPAD_BUTTON_START: if (down) g_in.plusEdge = true; break;
         default: break;
         }
-    } else if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
-               event.type == SDL_EVENT_FINGER_UP) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float x = event.tfinger.x * io.DisplaySize.x;
-        const float y = event.tfinger.y * io.DisplaySize.y;
-        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
-        if (event.type == SDL_EVENT_FINGER_DOWN) {
-            g_touch = TouchState{};
-            g_touch.down = true;
-            g_touch.lastY = y;
-            g_touch.startX = x;
-            g_touch.startY = y;
-            io.AddMousePosEvent(x, y);
-            io.AddMouseButtonEvent(0, true);
-        } else if (event.type == SDL_EVENT_FINGER_MOTION) {
-            io.AddMousePosEvent(x, y);
-            if (g_touch.down && !g_touchNoScroll) {
-                const float unit = std::max(0.25f, io.DisplaySize.y / 720.0f);
-                g_touch.carry += y - g_touch.lastY;
-                if (g_touch.scrolling || std::fabs(y - g_touch.startY) > 28.0f * unit) {
-                    g_touch.scrolling = true;
-                    const float row = 78.0f * unit;
-                    while (g_touch.carry > row) {
-                        g_touch.carry -= row;
-                        --g_in.touchSteps;  // finger down = content down = highlight up
-                    }
-                    while (g_touch.carry < -row) {
-                        g_touch.carry += row;
-                        ++g_in.touchSteps;
-                    }
-                }
-            }
-            g_touch.lastY = y;
-        } else {
-            io.AddMousePosEvent(x, y);
-            io.AddMouseButtonEvent(0, false);
-            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-            g_touch.down = false;
-        }
+    } else if (event.type == SDL_EVENT_FINGER_DOWN) {
+        TouchEvent(0, event.tfinger.x, event.tfinger.y);
+    } else if (event.type == SDL_EVENT_FINGER_MOTION) {
+        TouchEvent(1, event.tfinger.x, event.tfinger.y);
+    } else if (event.type == SDL_EVENT_FINGER_UP) {
+        TouchEvent(2, event.tfinger.x, event.tfinger.y);
     } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
                (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
         // Hysteresis so a stick resting near the threshold does not flutter.
@@ -506,11 +553,33 @@ void DrawFooter(const std::vector<Hint>& hints, const std::string& rightText) {
         all.push_back({'L', "Tabs"});
         all.push_back({'+', "Theme"});
     }
+    int hintIndex = 0;
     for (const Hint& hint : all) {
+        const float startX = x;
         Text(x, 664, 26, Pal().text, Glyph(hint.button));
         x += TextWidth(26, Glyph(hint.button)) / g.s + 10;
         Text(x, 667, 20, Pal().muted, hint.label);
         x += TextWidth(20, hint.label) / g.s + 34;
+        // A tap on a hint does what the button does, so touch can go back, open the theme and so on.
+        // (A is left out: a tap already acts on the item it lands on.)
+        bool* edge = nullptr;
+        switch (hint.button) {
+        case 'B': edge = &g_in.bEdge; break;
+        case 'X': edge = &g_in.xEdge; break;
+        case 'Y': edge = &g_in.yEdge; break;
+        case 'L': edge = &g_in.rEdge; break;  // "Tabs": next tab
+        case 'R': edge = &g_in.rEdge; break;
+        case '+': edge = &g_in.plusEdge; break;
+        default: break;
+        }
+        if (edge != nullptr) {
+            ImGui::SetCursorScreenPos(g.P(startX - 8, 652));
+            const std::string id = "##footer" + std::to_string(hintIndex);
+            if (ImGui::InvisibleButton(id.c_str(), g.Sz(x - startX - 20, 60))) {
+                *edge = true;
+            }
+        }
+        ++hintIndex;
     }
     if (!rightText.empty()) {
         TextRight(1216, 667, 20, Pal().muted, rightText.c_str());
@@ -2352,6 +2421,7 @@ void DrawBrowse(Ui& ui) {
 // ---------------------------------------------------------------------------------------------
 
 void HandleEvents(const AuroraEvent* events) {
+    PollTouchScreen();
     if (events == nullptr) {
         return;
     }
@@ -4301,14 +4371,10 @@ bool SwitchRunLauncher() {
     ui.retroJob.reset();
     StopOnlineWorkers();
     StopStoreWorkers();
-    if (ui.starting) {
-        // The game starts in this process and opens the network itself.
-        CloseRetroNetwork(ui);
-    } else if (ui.networkKeepsAwake) {
-        appletSetAutoSleepDisabled(false);
-    }
-    // Quitting to the homebrew menu leaves the network as it is; the process ending closes it, as the
-    // HOME-menu exit already does.
+    // Workers are joined above, so no thread is inside a socket. Close the sessions properly before the
+    // loader gets the heap back: leaving them open made the loader map over memory the socket service
+    // still held (bsdsocket aborted and the console crashed), seen after quitting with the network used.
+    CloseRetroNetwork(ui);
     launcherIo.ConfigFlags = savedConfigFlags;
     g_ui = nullptr;
     g_in = PadInput{};
