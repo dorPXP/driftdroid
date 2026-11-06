@@ -176,3 +176,67 @@ Pick a look for the launcher. Theme files from the phone go in /switch/WiiCompil
 In use
 Theme: %s
 The theme works now but could not be saved on the SD card.
+just now
+%d seconds ago
+%d minutes ago
+%d racers online in %d rooms
+%d racers in %d rooms
+%d players
++ %d more
+Looking for rooms...
+Loading the leaderboard...
+No internet connection. Check the Switch's Wi-Fi.
+Could not load the rooms. Try again with X.
+Could not load the leaderboard. Try again with X.
+Nobody is racing right now.
+Who is racing on Retro Rewind right now.
+The VR leaderboard of Retro Rewind.
+Top players by VR
+Last 24 hours
+Last week
+Last month
+Prefers: %s
+Online now
+Trackside
+Start grid
+Tools
+No connection
+Refresh
+Tabs
+Rooms
+Ranks
+Profile
+Home
+Play
+Look
+Background
+Panel opacity
+Rounded corners
+Save this theme
+Undo all changes
+Top colour: hue
+Top colour: saturation
+Top colour: brightness
+Bottom colour: hue
+Bottom colour: saturation
+Bottom colour: brightness
+Accent colour: hue
+Accent colour: saturation
+Accent colour: brightness
+Checkerboard
+Gradient
+Picture
+Make your own
+Left and right change a value. Everything updates as you go.
+Saved as %s
+Back to how it was.
+Done
+Mii data
+Licenses, ratings and friends from your saves.
+No license yet. Start a game once to create one.
+Wins
+%d races
+Friends: %d of 30
+pending
+Select
+Apply

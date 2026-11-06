@@ -31,6 +31,8 @@
 #include <fstream>
 #include <sstream>
 #include <memory>
+#include <map>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -43,6 +45,8 @@ extern "C" void AuroraSwitchRestoreControllers();  // aurora-main/lib/switch/inp
 #include "runtime_product.h"
 #include "switch_mii_data.h"
 #include "switch_mods.h"
+#include "switch_net.h"
+#include <mbedtls/md5.h>
 #include "switch_theme.h"
 #include "switch_rom_import.h"
 #include "zip_extract.h"
@@ -796,6 +800,63 @@ bool QueueRetroRewind() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Online data (rwfc.net): who is racing where, and the leaderboard. Fetched on worker threads.
+// ---------------------------------------------------------------------------------------------
+
+struct RoomPlayer {
+    std::string name;
+    std::string friendCode;
+    int vr = -1;
+    bool host = false;
+};
+
+struct RoomInfo {
+    std::string label;
+    std::string track;
+    int averageVr = -1;
+    std::vector<RoomPlayer> players;
+};
+
+struct RankedPlayer {
+    std::string name;
+    std::string friendCode;
+    std::string vehicle;
+    int vr = 0;
+    int rank = 0;
+    int day = 0;
+    int week = 0;
+    int month = 0;
+};
+
+enum class Fetch { Idle, Loading, Ready, Failed };
+
+bool g_licensesLoaded = false;
+bool g_editActive = false;  // the theme editor has a working copy
+
+struct Online {
+    std::mutex mutex;  // guards the vectors and strings below while a worker writes them
+    std::atomic<int> roomsState{0};
+    std::atomic<int> ranksState{0};
+    std::thread roomsThread;
+    std::thread ranksThread;
+    std::vector<RoomInfo> rooms;
+    int totalPlayers = 0;
+    std::string roomsError;
+    Clock::time_point roomsAt{};
+    std::vector<RankedPlayer> ranks;
+    std::string ranksError;
+    Clock::time_point ranksAt{};
+};
+Online g_online;
+
+Fetch RoomsState() { return static_cast<Fetch>(g_online.roomsState.load(std::memory_order_acquire)); }
+Fetch RanksState() { return static_cast<Fetch>(g_online.ranksState.load(std::memory_order_acquire)); }
+
+struct Ui;
+void StartRooms(Ui& ui, bool force);
+void StartRanks(Ui& ui, bool force);
+
+// ---------------------------------------------------------------------------------------------
 // Tabs: the same five pages as the phone launcher
 // ---------------------------------------------------------------------------------------------
 
@@ -914,9 +975,17 @@ bool InAppletMode() {
 constexpr const char* kAppletModeNotice =
     "Opened from the Album: too little memory for the game. Start DriftDroid from its Home tile.";
 
+// A translucent panel, used for the details beside a list and the Trackside strip.
+void DetailPanel(float x, float y, float w, float h) {
+    SwitchTheme::FillSurface(g.dl, g.P(x, y), g.P(x + w, y + h), Pal().panel, 20.0f * g.s, false, false);
+}
+
 void OpenTab(Ui& ui, int tab) {
     switch (kTabScreens[tab]) {
     case Screen::Mods: ui.modsLoaded = false; break;
+    case Screen::Rooms: StartRooms(ui, false); break;
+    case Screen::Ranks: StartRanks(ui, false); break;
+    case Screen::Profile: g_licensesLoaded = false; break;
     default: break;
     }
     Go(ui, kTabScreens[tab]);
@@ -979,10 +1048,10 @@ CardResult GameCard(const char* id, Art& art, float x, float y, float w, float h
     SwitchTheme::FillSurface(g.dl, g.P(x, y), g.P(x + w, y + h), Pal().panel, radius, false, false);
     g.dl->AddImageRounded(ArtTexture(art), g.P(x, y), g.P(x + w, y + bannerH), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
                           radius, ImDrawFlags_RoundCornersTop);
-    Text(x + 28, y + bannerH + 16, 34, Pal().text, name);
-    g.dl->AddCircleFilled(g.P(x + 36, y + bannerH + 74), 6.0f * g.s, dot);
+    Text(x + 28, y + bannerH + 12, 34, Pal().text, name);
+    g.dl->AddCircleFilled(g.P(x + 36, y + bannerH + 70), 6.0f * g.s, dot);
     const std::string st = Fit(21, i18n::Tr(status), w - 90, false);
-    Text(x + 54, y + bannerH + 62, 21, Pal().muted, st.c_str());
+    Text(x + 54, y + bannerH + 58, 21, Pal().muted, st.c_str());
     const float py = y + h - 24 - 62;
     const float pw = w - 48 - (showMore ? 74.0f : 0.0f);
     out.play = PillButton("##play", playLabel, x + 24, py, pw, 62, playPrimary ? Tone::Primary : Tone::Normal, playPrimary);
@@ -1025,7 +1094,7 @@ void DrawHome(Ui& ui) {
     }
 
     SectionLabel(64, 96, "Start grid");
-    const float cw = 560, ch = 330, cy = 128;
+    const float cw = 560, ch = 310, cy = 124;
     const bool two = !retroRewind;
     float cx = two ? 64.0f : 360.0f;
 
@@ -1122,9 +1191,36 @@ void DrawHome(Ui& ui) {
         }
     }
 
+    // Trackside: who is online right now.
+    static bool roomsAsked = false;
+    if (!roomsAsked) {
+        roomsAsked = true;
+        StartRooms(ui, false);
+    }
+    SectionLabel(64, 444, "Trackside");
+    {
+        DetailPanel(64, 474, 1152, 60);
+        const ImVec2 gc = g.P(100, 504);
+        g.dl->AddCircle(gc, 14.0f * g.s, Pal().muted, 0, 2.5f * g.s);
+        g.dl->AddEllipse(gc, ImVec2(6.0f * g.s, 14.0f * g.s), Pal().muted, 0.0f, 0, 2.0f * g.s);
+        g.dl->AddLine(ImVec2(gc.x - 14.0f * g.s, gc.y), ImVec2(gc.x + 14.0f * g.s, gc.y), Pal().muted, 2.0f * g.s);
+        Text(132, 480, 17, Pal().muted, "Online now");
+        std::string line;
+        {
+            std::lock_guard<std::mutex> lock(g_online.mutex);
+            if (RoomsState() == Fetch::Ready || !g_online.rooms.empty()) {
+                line = Fmt("%d racers in %d rooms", g_online.totalPlayers, static_cast<int>(g_online.rooms.size()));
+            }
+        }
+        if (line.empty()) {
+            line = RoomsState() == Fetch::Failed ? i18n::Tr("No connection") : i18n::Tr("Looking for rooms...");
+        }
+        Text(132, 498, 26, Pal().text, line.c_str());
+    }
+
     // Tools
-    SectionLabel(64, 478, "Tools");
-    const float tw = 370, th = 52, ty = 512, tgap = 21;
+    SectionLabel(64, 548, "Tools");
+    const float tw = 370, th = 46, ty = 580, tgap = 21;
     if (GreyButton("##import", installed ? "Reinstall game..." : "Import game...", 64, ty, tw, th)) {
         openImport();
     }
@@ -1137,7 +1233,7 @@ void DrawHome(Ui& ui) {
         ui.quit = true;
     }
     if (appletMode && ui.message.empty()) {
-        TextCentered(640, 590, 20, Pal().bad, kAppletModeNotice);
+        TextCentered(640, 636, 18, Pal().bad, kAppletModeNotice);
     }
     ui.focusPending = false;
     DrawMessage(ui);
@@ -1852,11 +1948,16 @@ void DrawTheme(Ui& ui) {
         }
         ui.sel = chosen;
     }
+    if (g_in.x) {
+        g_editActive = false;
+        Go(ui, Screen::ThemeEdit);
+        return;
+    }
     if (g_in.back) {
         Go(ui, Screen::Home);
     }
     DrawMessage(ui);
-    DrawFooter({{'A', "Apply"}, {'B', "Back"}}, "");
+    DrawFooter({{'A', "Apply"}, {'X', "Make your own"}, {'B', "Back"}}, "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2175,6 +2276,915 @@ void DrawStarting() {
     TextCentered(640, 340, 40, IM_COL32(255, 255, 255, 255), "DriftDroid");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Rooms and Ranks
+// ---------------------------------------------------------------------------------------------
+
+constexpr const char* kRwfcHost = "rwfc.net";
+
+// Names carry private-use and emoji characters the launcher's font does not have; drop them.
+std::string CleanName(const std::string& in) {
+    std::string out;
+    for (size_t i = 0; i < in.size();) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+        if (i + n > in.size()) {
+            break;
+        }
+        bool keep = true;
+        if (n == 4) {
+            keep = false;
+        } else if (n == 3) {
+            const uint32_t cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(in[i + 1]) & 0x3F) << 6) |
+                                (static_cast<unsigned char>(in[i + 2]) & 0x3F);
+            keep = !(cp >= 0xE000 && cp <= 0xF8FF) && !(cp >= 0xFE00 && cp <= 0xFE0F) && cp != 0x200D;
+        } else if (n == 1 && c < 0x20) {
+            keep = false;
+        }
+        if (keep) {
+            out.append(in, i, n);
+        }
+        i += n;
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out.empty() ? std::string("Player") : out;
+}
+
+// Drops the characters the launcher's font cannot draw (they would show as "?").
+std::string Renderable(const std::string& in) {
+    if (g.font == nullptr) {
+        return in;
+    }
+    std::string out;
+    for (size_t i = 0; i < in.size();) {
+        unsigned int cp = 0;
+        const int n = ImTextCharFromUtf8(&cp, in.c_str() + i, in.c_str() + in.size());
+        if (n <= 0) {
+            break;
+        }
+        if (cp < 0x80 || g.font->FindGlyphNoFallback(static_cast<ImWchar>(cp)) != nullptr) {
+            out.append(in, i, static_cast<size_t>(n));
+        }
+        i += static_cast<size_t>(n);
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    while (!out.empty() && out.front() == ' ') {
+        out.erase(0, 1);
+    }
+    return out.empty() ? std::string("Player") : out;
+}
+
+std::string GroupDigits(long long v) {
+    std::string digits = std::to_string(v < 0 ? -v : v);
+    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) {
+        digits.insert(static_cast<size_t>(i), ",");
+    }
+    return v < 0 ? "-" + digits : digits;
+}
+
+// One GET with a few retries while the Wi-Fi connection is still coming up.
+SwitchNet::Response GetWithRetry(const std::string& path) {
+    const std::filesystem::path ca = RuntimeConfigFile::ApplicationDataDirectory() / "cacert.pem";
+    SwitchNet::Response res;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        res = SwitchNet::HttpsGet(kRwfcHost, path, ca);
+        if (res.error != "no network" && res.error != "could not connect") {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    }
+    return res;
+}
+
+void RoomsWorker() {
+    const SwitchNet::Response res = GetWithRetry("/api/roomstatus");
+    SwitchNet::Json root;
+    std::vector<RoomInfo> rooms;
+    int total = 0;
+    std::string error = res.error;
+    if (error.empty() && !res.Ok()) {
+        error = "server answered " + std::to_string(res.status);
+    }
+    if (error.empty() && !SwitchNet::ParseJson(res.body, &root)) {
+        error = "unreadable answer";
+    }
+    if (error.empty()) {
+        const SwitchNet::Json* list = root.Get("rooms");
+        if (list != nullptr) {
+            for (const SwitchNet::Json& r : list->array) {
+                if (r.Bool("isSuspended") || r.Bool("suspend")) {
+                    continue;
+                }
+                RoomInfo info;
+                const SwitchNet::Json* players = r.Get("players");
+                if (players != nullptr) {
+                    for (const SwitchNet::Json& pl : players->array) {
+                        if (pl.Bool("isSuspended")) {
+                            continue;
+                        }
+                        RoomPlayer rp;
+                        std::string name = pl.Str("name");
+                        if (name.empty()) {
+                            if (const SwitchNet::Json* mii = pl.Get("mii")) {
+                                name = mii->Str("name");
+                            }
+                        }
+                        rp.name = CleanName(name);
+                        rp.friendCode = pl.Str("friendCode");
+                        rp.vr = pl.Has("vr") ? static_cast<int>(pl.Num("vr")) : -1;
+                        rp.host = pl.Bool("isOpenHost");
+                        info.players.push_back(std::move(rp));
+                    }
+                }
+                if (info.players.empty()) {
+                    continue;
+                }
+                const std::string roomType = r.Str("roomType");
+                const std::string type = r.Str("type");
+                if (!roomType.empty()) {
+                    info.label = roomType;
+                } else if (!r.Bool("isPublic", true) || type == "private") {
+                    info.label = "Private room";
+                } else if (type == "anybody") {
+                    info.label = "Worldwide";
+                } else {
+                    info.label = type.empty() ? "Room" : type;
+                }
+                info.averageVr = r.Has("averageVR") ? static_cast<int>(r.Num("averageVR")) : -1;
+                if (const SwitchNet::Json* race = r.Get("race")) {
+                    info.track = race->Str("trackName");
+                }
+                rooms.push_back(std::move(info));
+            }
+        }
+        total = root.Has("totalPlayers") ? static_cast<int>(root.Num("totalPlayers")) : 0;
+        std::stable_sort(rooms.begin(), rooms.end(),
+                         [](const RoomInfo& a, const RoomInfo& b) { return a.players.size() > b.players.size(); });
+        if (total == 0) {
+            for (const RoomInfo& r : rooms) {
+                total += static_cast<int>(r.players.size());
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_online.mutex);
+        if (error.empty()) {
+            g_online.rooms = std::move(rooms);
+            g_online.totalPlayers = total;
+            g_online.roomsError.clear();
+        } else {
+            g_online.roomsError = error;
+        }
+        g_online.roomsAt = Clock::now();
+    }
+    g_online.roomsState.store(static_cast<int>(error.empty() ? Fetch::Ready : Fetch::Failed), std::memory_order_release);
+}
+
+void RanksWorker() {
+    const SwitchNet::Response res = GetWithRetry("/api/leaderboard/top/100");
+    SwitchNet::Json root;
+    std::vector<RankedPlayer> ranks;
+    std::string error = res.error;
+    if (error.empty() && !res.Ok()) {
+        error = "server answered " + std::to_string(res.status);
+    }
+    if (error.empty() && !SwitchNet::ParseJson(res.body, &root)) {
+        error = "unreadable answer";
+    }
+    if (error.empty()) {
+        int position = 0;
+        for (const SwitchNet::Json& p : root.array) {
+            RankedPlayer rp;
+            rp.name = CleanName(p.Str("name"));
+            rp.friendCode = p.Str("friendCode");
+            rp.vehicle = p.Str("vehiclePreference");
+            rp.vr = static_cast<int>(p.Num("vr"));
+            rp.rank = p.Has("rank") ? static_cast<int>(p.Num("rank")) : ++position;
+            if (const SwitchNet::Json* stats = p.Get("vrStats")) {
+                rp.day = static_cast<int>(stats->Num("last24Hours"));
+                rp.week = static_cast<int>(stats->Num("lastWeek"));
+                rp.month = static_cast<int>(stats->Num("lastMonth"));
+            }
+            ranks.push_back(std::move(rp));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_online.mutex);
+        if (error.empty()) {
+            g_online.ranks = std::move(ranks);
+            g_online.ranksError.clear();
+        } else {
+            g_online.ranksError = error;
+        }
+        g_online.ranksAt = Clock::now();
+    }
+    g_online.ranksState.store(static_cast<int>(error.empty() ? Fetch::Ready : Fetch::Failed), std::memory_order_release);
+}
+
+// Joins a finished worker thread (a std::thread cannot be detached on this platform).
+void ReapWorkers() {
+    if (RoomsState() != Fetch::Loading && g_online.roomsThread.joinable()) {
+        g_online.roomsThread.join();
+    }
+    if (RanksState() != Fetch::Loading && g_online.ranksThread.joinable()) {
+        g_online.ranksThread.join();
+    }
+}
+
+void StartRooms(Ui& ui, bool force) {
+    ReapWorkers();
+    if (RoomsState() == Fetch::Loading) {
+        return;
+    }
+    const bool fresh = RoomsState() == Fetch::Ready && Clock::now() - g_online.roomsAt < std::chrono::seconds(45);
+    if (fresh && !force) {
+        return;
+    }
+    OpenRetroNetwork(ui);
+    g_online.roomsState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
+    g_online.roomsThread = std::thread(RoomsWorker);
+}
+
+void StartRanks(Ui& ui, bool force) {
+    ReapWorkers();
+    if (RanksState() == Fetch::Loading) {
+        return;
+    }
+    const bool fresh = RanksState() == Fetch::Ready && Clock::now() - g_online.ranksAt < std::chrono::seconds(90);
+    if (fresh && !force) {
+        return;
+    }
+    OpenRetroNetwork(ui);
+    g_online.ranksState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
+    g_online.ranksThread = std::thread(RanksWorker);
+}
+
+// Ends the workers before the network is closed (they finish within the socket timeouts).
+void StopOnlineWorkers() {
+    if (g_online.roomsThread.joinable()) {
+        g_online.roomsThread.join();
+    }
+    if (g_online.ranksThread.joinable()) {
+        g_online.ranksThread.join();
+    }
+}
+
+std::string AgoText(Clock::time_point at) {
+    const long long s = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - at).count();
+    if (s < 5) return i18n::Tr("just now");
+    if (s < 90) return Fmt("%d seconds ago", static_cast<int>(s));
+    return Fmt("%d minutes ago", static_cast<int>(s / 60));
+}
+
+// Shown in place of a list: loading, an error, or nothing yet.
+void DrawStatusBlock(const char* text, bool error) {
+    DetailPanel(240, 250, 800, 120);
+    TextCentered(640, 292, 28, error ? Pal().warn : Pal().text, text);
+}
+
+void DrawRooms(Ui& ui) {
+    if (g_in.x) {
+        StartRooms(ui, true);
+    }
+    const Fetch state = RoomsState();
+    std::vector<RoomInfo> rooms;
+    int total = 0;
+    std::string error;
+    Clock::time_point at{};
+    {
+        std::lock_guard<std::mutex> lock(g_online.mutex);
+        rooms = g_online.rooms;
+        total = g_online.totalPlayers;
+        error = g_online.roomsError;
+        at = g_online.roomsAt;
+    }
+    if (state == Fetch::Ready || !rooms.empty()) {
+        const std::string head = Fmt("%d racers online in %d rooms", total, static_cast<int>(rooms.size()));
+        Text(64, 92, 20, Pal().muted, (head + "  -  " + AgoText(at) + (state == Fetch::Loading ? "  ..." : "")).c_str());
+    } else {
+        DrawHeader("Rooms", "Who is racing on Retro Rewind right now.");
+    }
+    if (rooms.empty()) {
+        if (state == Fetch::Loading || state == Fetch::Idle) {
+            DrawStatusBlock("Looking for rooms...", false);
+        } else if (state == Fetch::Failed) {
+            DrawStatusBlock(error == "no network" || error == "could not connect"
+                                ? "No internet connection. Check the Switch's Wi-Fi."
+                                : "Could not load the rooms. Try again with X.",
+                            true);
+        } else {
+            DrawStatusBlock("Nobody is racing right now.", false);
+        }
+        if (g_in.back) {
+            Go(ui, Screen::Home);
+        }
+        DrawFooter({{'X', "Refresh"}, {'B', "Back"}}, "");
+        return;
+    }
+
+    if (ui.focusPending) {
+        ui.sel = 0;
+        ui.focusPending = false;
+    }
+    const int count = static_cast<int>(rooms.size());
+    const int sel = std::clamp(ui.sel, 0, count - 1);
+    constexpr int kRows = 6;
+    const int first = std::clamp(sel - kRows / 2, 0, std::max(0, count - kRows));
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    float y = 128;
+    for (int i = first; i < std::min(count, first + kRows); ++i) {
+        const RoomInfo& room = rooms[static_cast<size_t>(i)];
+        std::string detail = Fmt("%d players", static_cast<int>(room.players.size()));
+        if (room.averageVr > 0) {
+            detail += "  -  VR " + GroupDigits(room.averageVr);
+        }
+        if (!room.track.empty()) {
+            detail += "  -  " + room.track;
+        }
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(g.P(64, y));
+        ListRow("##room", 600, 76, 0, Renderable(room.label).c_str(), detail, nullptr, nullptr, false);
+        ImGui::PopID();
+        y += 82;
+    }
+    for (int i = first + kRows; i < count; ++i) {
+        NextItem(true);
+    }
+
+    // The players of the highlighted room.
+    const RoomInfo& cur = rooms[static_cast<size_t>(sel)];
+    DetailPanel(690, 128, 526, 484);
+    Text(716, 142, 28, Pal().text, Fit(28, Renderable(cur.label), 470, false).c_str());
+    float py = 188;
+    int shown = 0;
+    for (const RoomPlayer& pl : cur.players) {
+        if (shown >= 11) {
+            break;
+        }
+        Text(716, py, 22, Pal().text, Fit(22, Renderable(pl.name) + (pl.host ? "  *" : ""), 330, false).c_str());
+        if (pl.vr >= 0) {
+            TextRight(1190, py, 22, Pal().muted, GroupDigits(pl.vr).c_str());
+        }
+        py += 36;
+        ++shown;
+    }
+    if (static_cast<int>(cur.players.size()) > shown) {
+        Text(716, py, 20, Pal().muted, Fmt("+ %d more", static_cast<int>(cur.players.size()) - shown).c_str());
+    }
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawFooter({{'X', "Refresh"}, {'B', "Back"}}, "");
+}
+
+void DrawRanks(Ui& ui) {
+    if (g_in.x) {
+        StartRanks(ui, true);
+    }
+    const Fetch state = RanksState();
+    std::vector<RankedPlayer> ranks;
+    std::string error;
+    Clock::time_point at{};
+    {
+        std::lock_guard<std::mutex> lock(g_online.mutex);
+        ranks = g_online.ranks;
+        error = g_online.ranksError;
+        at = g_online.ranksAt;
+    }
+    if (ranks.empty()) {
+        DrawHeader("Ranks", "The VR leaderboard of Retro Rewind.");
+        if (state == Fetch::Loading || state == Fetch::Idle) {
+            DrawStatusBlock("Loading the leaderboard...", false);
+        } else {
+            DrawStatusBlock(error == "no network" || error == "could not connect"
+                                ? "No internet connection. Check the Switch's Wi-Fi."
+                                : "Could not load the leaderboard. Try again with X.",
+                            true);
+        }
+        if (g_in.back) {
+            Go(ui, Screen::Home);
+        }
+        DrawFooter({{'X', "Refresh"}, {'B', "Back"}}, "");
+        return;
+    }
+    Text(64, 92, 20, Pal().muted, (std::string(i18n::Tr("Top players by VR")) + "  -  " + AgoText(at)).c_str());
+    if (ui.focusPending) {
+        ui.sel = 0;
+        ui.focusPending = false;
+    }
+    const int count = static_cast<int>(ranks.size());
+    const int sel = std::clamp(ui.sel, 0, count - 1);
+    constexpr int kRows = 6;
+    const int first = std::clamp(sel - kRows / 2, 0, std::max(0, count - kRows));
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    float y = 128;
+    for (int i = first; i < std::min(count, first + kRows); ++i) {
+        const RankedPlayer& pl = ranks[static_cast<size_t>(i)];
+        const std::string title = "#" + std::to_string(pl.rank) + "  " + Renderable(pl.name);
+        const std::string vr = GroupDigits(pl.vr);
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(g.P(64, y));
+        ListRow("##rank", 600, 76, 0, title.c_str(), pl.friendCode, vr.c_str(), "VR", false);
+        ImGui::PopID();
+        y += 82;
+    }
+    for (int i = first + kRows; i < count; ++i) {
+        NextItem(true);
+    }
+    const RankedPlayer& cur = ranks[static_cast<size_t>(sel)];
+    DetailPanel(690, 128, 526, 484);
+    Text(716, 142, 30, Pal().text, Fit(30, Renderable(cur.name), 470, false).c_str());
+    Text(716, 184, 22, Pal().muted, cur.friendCode.c_str());
+    Text(716, 240, 54, Pal().warn, GroupDigits(cur.vr).c_str());
+    Text(716, 302, 20, Pal().muted, "VR");
+    const auto gain = [](int v) { return (v >= 0 ? "+" : "") + GroupDigits(v); };
+    Text(716, 350, 22, Pal().text, Fmt("Last 24 hours").c_str());
+    TextRight(1190, 350, 22, cur.day >= 0 ? Pal().good : Pal().bad, gain(cur.day).c_str());
+    Text(716, 392, 22, Pal().text, Fmt("Last week").c_str());
+    TextRight(1190, 392, 22, cur.week >= 0 ? Pal().good : Pal().bad, gain(cur.week).c_str());
+    Text(716, 434, 22, Pal().text, Fmt("Last month").c_str());
+    TextRight(1190, 434, 22, cur.month >= 0 ? Pal().good : Pal().bad, gain(cur.month).c_str());
+    if (!cur.vehicle.empty()) {
+        Text(716, 490, 22, Pal().muted, Fmt("Prefers: %s", cur.vehicle.c_str()).c_str());
+    }
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawFooter({{'X', "Refresh"}, {'B', "Back"}}, "");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profile: the licenses in the game saves
+// ---------------------------------------------------------------------------------------------
+
+struct SaveFriend {
+    std::string name;
+    std::string code;
+    int vr = 0;
+    bool pending = false;
+};
+
+struct SaveLicense {
+    std::string game;
+    std::string name;
+    std::string code;
+    int vr = 0;
+    int br = 0;
+    uint32_t races = 0;
+    uint32_t wins = 0;
+    std::vector<SaveFriend> friends;
+};
+
+std::vector<SaveLicense> g_licenses;
+
+uint32_t BeU32(const unsigned char* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
+}
+uint32_t BeU16(const unsigned char* p) {
+    return (static_cast<uint32_t>(p[0]) << 8) | p[1];
+}
+
+std::string Utf16BeToUtf8(const unsigned char* p, int chars) {
+    std::string out;
+    for (int i = 0; i < chars; ++i) {
+        uint32_t c = BeU16(p + i * 2);
+        if (c == 0) {
+            break;
+        }
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
+// "1234-5678-9012" for a profile id: a 7-bit checksum (the first byte of MD5(id little-endian + "JCMR")
+// shifted right) on top of the 32-bit id. Empty when there is no id.
+std::string FriendCodeOf(uint32_t pid) {
+    if (pid == 0) {
+        return "";
+    }
+    const unsigned char input[8] = {static_cast<unsigned char>(pid), static_cast<unsigned char>(pid >> 8),
+                                    static_cast<unsigned char>(pid >> 16), static_cast<unsigned char>(pid >> 24),
+                                    'J', 'C', 'M', 'R'};
+    unsigned char digest[16] = {};
+    mbedtls_md5(input, sizeof(input), digest);
+    const unsigned long long code = (static_cast<unsigned long long>(digest[0] >> 1) << 32) | pid;
+    char digits[32];
+    std::snprintf(digits, sizeof(digits), "%012llu", code);
+    return std::string(digits, 4) + "-" + std::string(digits + 4, 4) + "-" + std::string(digits + 8, 4);
+}
+
+// Retro Rewind keeps its real, uncapped rating in RRRating.pul (VR/100 as big-endian floats).
+std::map<uint32_t, std::pair<int, int>> LoadRrRatings(const fs::path& root) {
+    std::map<uint32_t, std::pair<int, int>> out;
+    for (const char* rel : {"NAND/shared2/Pulsar/RetroRewind6/RRRating.pul", "riivolution/save/RetroWFC/RRRating.pul"}) {
+        std::ifstream in(root / rel, std::ios::binary);
+        if (!in) {
+            continue;
+        }
+        std::vector<unsigned char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (b.size() < 8 + 16 * 100 || BeU32(b.data()) != 0x52525254 || BeU16(b.data() + 4) != 1) {
+            continue;
+        }
+        const size_t count = std::min<size_t>(BeU16(b.data() + 6), (b.size() - 8) / 16);
+        const auto flt = [](const unsigned char* q) {
+            const uint32_t bits = BeU32(q);
+            float f;
+            std::memcpy(&f, &bits, sizeof(f));
+            return f;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            const unsigned char* e = b.data() + 8 + i * 16;
+            const uint32_t pid = BeU32(e);
+            if (pid != 0 && (BeU32(e + 12) & 1) != 0) {
+                out[pid] = {static_cast<int>(std::lround(flt(e + 4) * 100)), static_cast<int>(std::lround(flt(e + 8) * 100))};
+            }
+        }
+        break;
+    }
+    return out;
+}
+
+void ReadSave(const fs::path& root, const char* rel, const char* game, bool retro, std::vector<SaveLicense>* out) {
+    constexpr size_t kLicenseOffset = 0x08, kLicenseBytes = 0x8CC0, kNeeded = kLicenseOffset + 4 * kLicenseBytes;
+    std::ifstream in(root / rel, std::ios::binary);
+    if (!in) {
+        return;
+    }
+    std::vector<unsigned char> b(kNeeded);
+    in.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    if (static_cast<size_t>(in.gcount()) < kNeeded || std::memcmp(b.data(), "RKSD", 4) != 0) {
+        return;
+    }
+    const auto ratings = retro ? LoadRrRatings(root) : std::map<uint32_t, std::pair<int, int>>{};
+    for (int index = 0; index < 4; ++index) {
+        const unsigned char* base = b.data() + kLicenseOffset + static_cast<size_t>(index) * kLicenseBytes;
+        if (std::memcmp(base, "RKPD", 4) != 0) {
+            continue;
+        }
+        SaveLicense lic;
+        lic.game = game;
+        lic.name = Utf16BeToUtf8(base + 0x14, 10);
+        const uint32_t miiId = BeU32(base + 0x28);
+        if (lic.name.empty() && miiId == 0) {
+            continue;
+        }
+        const uint32_t pid = BeU32(base + 0x5C);
+        lic.code = FriendCodeOf(pid);
+        lic.vr = static_cast<int>(BeU16(base + 0xB0));
+        lic.br = static_cast<int>(BeU16(base + 0xB2));
+        if (const auto it = ratings.find(pid); it != ratings.end()) {
+            lic.vr = it->second.first;
+            lic.br = it->second.second;
+        }
+        lic.races = BeU32(base + 0xB4);
+        lic.wins = BeU32(base + 0xDC);
+        for (int slot = 0; slot < 30; ++slot) {
+            const unsigned char* f = base + 0x56D0 + static_cast<size_t>(slot) * 0x1C0;
+            const unsigned char* mii = f + 0x1A;
+            bool empty = true;
+            for (int k = 0; k < 74; ++k) {
+                if (mii[k] != 0) {
+                    empty = false;
+                    break;
+                }
+            }
+            if (empty) {
+                continue;
+            }
+            SaveFriend fr;
+            fr.name = Utf16BeToUtf8(mii + 2, 10);
+            fr.code = FriendCodeOf(BeU32(f + 0x04));
+            const auto rating = [retro](uint32_t stored) {
+                return static_cast<int>(retro && stored != 5000 && stored <= 10000 ? stored * 100 : stored);
+            };
+            fr.vr = rating(BeU16(f + 0x16));
+            const uint32_t state = BeU16(f + 0x10) & 3;
+            const unsigned char control = base[0x8B50 + static_cast<size_t>(slot) * 0x0C + 2];
+            fr.pending = state == 1 && (control == 0x10 || control == 0);
+            lic.friends.push_back(std::move(fr));
+        }
+        out->push_back(std::move(lic));
+    }
+}
+
+void LoadLicenses() {
+    g_licenses.clear();
+    const fs::path root = RuntimeConfigFile::ApplicationDataDirectory();
+    ReadSave(root, "riivolution/save/RetroWFC/RMCP/rksys.dat", "Retro Rewind", true, &g_licenses);
+    ReadSave(root, "NAND/title/00010004/524d4350/data/rksys.dat", "Mario Kart Wii", false, &g_licenses);
+    g_licensesLoaded = true;
+}
+
+void DrawProfile(Ui& ui) {
+    if (!g_licensesLoaded) {
+        LoadLicenses();
+    }
+    if (g_in.y) {
+        Go(ui, Screen::Mii);
+        return;
+    }
+    if (g_licenses.empty()) {
+        DrawHeader("Profile", "Licenses, ratings and friends from your saves.");
+        DrawStatusBlock("No license yet. Start a game once to create one.", false);
+        if (g_in.back) {
+            Go(ui, Screen::Home);
+        }
+        DrawFooter({{'Y', "Mii data"}, {'B', "Back"}}, "");
+        return;
+    }
+    DrawHeader("Profile", "Licenses, ratings and friends from your saves.");
+    if (ui.focusPending) {
+        ui.sel = 0;
+        ui.focusPending = false;
+    }
+    const int count = static_cast<int>(g_licenses.size());
+    const int sel = std::clamp(ui.sel, 0, count - 1);
+    constexpr int kRows = 6;
+    const int first = std::clamp(sel - kRows / 2, 0, std::max(0, count - kRows));
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    float y = 128;
+    for (int i = first; i < std::min(count, first + kRows); ++i) {
+        const SaveLicense& lic = g_licenses[static_cast<size_t>(i)];
+        const std::string vr = GroupDigits(lic.vr);
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(g.P(64, y));
+        ListRow("##license", 600, 76, 0, Renderable(lic.name).c_str(), std::string(i18n::Tr(lic.game.c_str())) + "  -  " + lic.code,
+                vr.c_str(), "VR", false);
+        ImGui::PopID();
+        y += 82;
+    }
+    for (int i = first + kRows; i < count; ++i) {
+        NextItem(true);
+    }
+    const SaveLicense& cur = g_licenses[static_cast<size_t>(sel)];
+    DetailPanel(690, 128, 526, 484);
+    Text(716, 142, 32, Pal().text, Fit(32, Renderable(cur.name), 470, false).c_str());
+    Text(716, 186, 21, Pal().muted, (std::string(i18n::Tr(cur.game.c_str())) + "  -  " + cur.code).c_str());
+    Text(716, 232, 50, Pal().warn, GroupDigits(cur.vr).c_str());
+    Text(716, 290, 18, Pal().muted, "VR");
+    Text(900, 232, 50, Pal().text, GroupDigits(cur.br).c_str());
+    Text(900, 290, 18, Pal().muted, "BR");
+    Text(1060, 232, 50, Pal().text, GroupDigits(cur.wins).c_str());
+    Text(1060, 290, 18, Pal().muted, "Wins");
+    Text(716, 322, 20, Pal().muted, Fmt("%d races", static_cast<int>(cur.races)).c_str());
+    Text(716, 366, 20, Pal().muted, Fmt("Friends: %d of 30", static_cast<int>(cur.friends.size())).c_str());
+    float fy = 398;
+    int shown = 0;
+    for (const SaveFriend& fr : cur.friends) {
+        if (shown >= 6) {
+            break;
+        }
+        const std::string name = Fit(21, Renderable(fr.name) + (fr.pending ? "  (" + std::string(i18n::Tr("pending")) + ")" : ""), 300, false);
+        Text(716, fy, 21, Pal().text, name.c_str());
+        TextRight(1190, fy, 21, Pal().muted, fr.vr > 0 ? GroupDigits(fr.vr).c_str() : fr.code.c_str());
+        fy += 32;
+        ++shown;
+    }
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawFooter({{'Y', "Mii data"}, {'B', "Back"}}, "");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Theme editor: make your own. Every change applies at once to the whole launcher.
+// ---------------------------------------------------------------------------------------------
+
+struct EditState {
+    SwitchTheme::Theme theme;
+    SwitchTheme::Theme before;
+    float h[3] = {}, sat[3] = {}, val[3] = {};  // top, bottom, accent
+};
+EditState g_edit;
+
+uint32_t HsvToRgb(float h, float sat, float val) {
+    float r, gr, b;
+    ImGui::ColorConvertHSVtoRGB(h, sat, val, r, gr, b);
+    return (static_cast<uint32_t>(std::lround(r * 255)) << 16) | (static_cast<uint32_t>(std::lround(gr * 255)) << 8) |
+           static_cast<uint32_t>(std::lround(b * 255));
+}
+
+void BeginEdit() {
+    g_edit.before = SwitchTheme::Current();
+    g_edit.theme = g_edit.before;
+    g_edit.theme.id = "custom";
+    g_edit.theme.checker = g_edit.before.checker;
+    const uint32_t colours[3] = {g_edit.theme.top, g_edit.theme.bottom, g_edit.theme.accent};
+    for (int i = 0; i < 3; ++i) {
+        ImGui::ColorConvertRGBtoHSV(static_cast<float>((colours[i] >> 16) & 255) / 255.0f,
+                                    static_cast<float>((colours[i] >> 8) & 255) / 255.0f,
+                                    static_cast<float>(colours[i] & 255) / 255.0f, g_edit.h[i], g_edit.sat[i], g_edit.val[i]);
+    }
+    g_editActive = true;
+}
+
+void ApplyEdit() {
+    g_edit.theme.top = HsvToRgb(g_edit.h[0], g_edit.sat[0], g_edit.val[0]);
+    g_edit.theme.bottom = HsvToRgb(g_edit.h[1], g_edit.sat[1], g_edit.val[1]);
+    g_edit.theme.accent = HsvToRgb(g_edit.h[2], g_edit.sat[2], g_edit.val[2]);
+    SwitchTheme::Use(g_edit.theme);
+}
+
+// A name for a saved theme that no file in the Themes folder has yet.
+std::string FreshThemeName() {
+    for (int n = 1; n < 1000; ++n) {
+        const std::string name = "My theme " + std::to_string(n);
+        std::error_code ec;
+        if (!fs::exists(fs::path(kThemeFolder) / (name + ".json"), ec)) {
+            return name;
+        }
+    }
+    return "My theme";
+}
+
+enum EditRow { kRowLook, kRowBackground, kRowTopH, kRowTopS, kRowTopV, kRowBotH, kRowBotS, kRowBotV, kRowAccH, kRowAccS,
+               kRowAccV, kRowPanel, kRowCorners, kRowSave, kRowReset, kEditRows };
+
+void DrawThemeEdit(Ui& ui) {
+    if (!g_editActive) {
+        BeginEdit();
+    }
+    using SwitchTheme::Look;
+    SwitchTheme::Theme& t = g_edit.theme;
+    DrawHeader("Make your own", "Left and right change a value. Everything updates as you go.");
+    if (ui.focusPending) {
+        ui.sel = 0;
+        ui.focusPending = false;
+    }
+    const int sel = std::clamp(ui.sel, 0, kEditRows - 1);
+    constexpr int kVisible = 8;
+    const int first = std::clamp(sel - kVisible / 2, 0, kEditRows - kVisible);
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    const auto step = [](float v, float d, float lo, float hi) { return std::clamp(v + d, lo, hi); };
+    const int dx = g_in.moveX;
+    bool changed = false;
+    float y = 130;
+    for (int row = first; row < std::min<int>(kEditRows, first + kVisible); ++row) {
+        const int index = NextItem(true);
+        ImGui::PushID(row);
+        ImGui::SetCursorScreenPos(g.P(160, y));
+        const bool clicked = ImGui::InvisibleButton("##row", g.Sz(960, 56));
+        const bool selected = index == SelectedItem();
+        const bool active = selected || ImGui::IsItemActive();
+        const ImVec2 a = ImGui::GetItemRectMin();
+        const ImVec2 b = ImGui::GetItemRectMax();
+        SwitchTheme::FillSurface(g.dl, a, b, active ? Pal().panelHi : Pal().panel, 14.0f * g.s, false, active);
+        if (active) {
+            g.dl->AddRect(ImVec2(a.x - 2 * g.s, a.y - 2 * g.s), ImVec2(b.x + 2 * g.s, b.y + 2 * g.s), IM_COL32(255, 255, 255, 235),
+                          16.0f * g.s, 0, 3.0f * g.s);
+        }
+        const char* label = "";
+        std::string value;
+        float fraction = -1.0f;
+        uint32_t swatch = 0;
+        bool swatchOn = false;
+        const int colour = row >= kRowTopH && row <= kRowAccV ? (row - kRowTopH) / 3 : -1;
+        const int comp = colour >= 0 ? (row - kRowTopH) % 3 : -1;
+        switch (row) {
+        case kRowLook: {
+            label = "Look";
+            static const char* names[] = {"Flat", "Glass", "Aero", "Skeuomorphic"};
+            value = i18n::Tr(names[static_cast<int>(t.look)]);
+            if (dx != 0 && selected) {
+                t.look = static_cast<Look>((static_cast<int>(t.look) + dx + 4) % 4);
+                changed = true;
+            }
+            break;
+        }
+        case kRowBackground:
+            label = "Background";
+            value = t.hasImage ? i18n::Tr("Picture") : i18n::Tr(t.checker ? "Checkerboard" : "Gradient");
+            if ((dx != 0 || (clicked && selected)) && selected && !t.hasImage) {
+                t.checker = !t.checker;
+                changed = true;
+            }
+            break;
+        case kRowPanel:
+            label = "Panel opacity";
+            fraction = (t.panelAlpha - 0.12f) / (0.85f - 0.12f);
+            value = Fmt("%d%%", static_cast<int>(std::lround(t.panelAlpha * 100)));
+            if (dx != 0 && selected) {
+                t.panelAlpha = step(t.panelAlpha, 0.03f * static_cast<float>(dx), 0.12f, 0.85f);
+                changed = true;
+            }
+            break;
+        case kRowCorners:
+            label = "Rounded corners";
+            fraction = (t.cornerScale - 0.5f) / (1.8f - 0.5f);
+            value = Fmt("%d%%", static_cast<int>(std::lround(t.cornerScale * 100)));
+            if (dx != 0 && selected) {
+                t.cornerScale = step(t.cornerScale, 0.1f * static_cast<float>(dx), 0.5f, 1.8f);
+                changed = true;
+            }
+            break;
+        case kRowSave:
+            label = "Save this theme";
+            value = "A";
+            break;
+        case kRowReset:
+            label = "Undo all changes";
+            value = "A";
+            break;
+        default: {
+            static const char* labels[] = {"Top colour: hue", "Top colour: saturation", "Top colour: brightness",
+                                           "Bottom colour: hue", "Bottom colour: saturation", "Bottom colour: brightness",
+                                           "Accent colour: hue", "Accent colour: saturation", "Accent colour: brightness"};
+            label = labels[row - kRowTopH];
+            float* v = comp == 0 ? &g_edit.h[colour] : comp == 1 ? &g_edit.sat[colour] : &g_edit.val[colour];
+            fraction = *v;
+            value = Fmt("%d%%", static_cast<int>(std::lround(*v * 100)));
+            swatch = HsvToRgb(g_edit.h[colour], g_edit.sat[colour], g_edit.val[colour]);
+            swatchOn = true;
+            if (dx != 0 && selected) {
+                *v = comp == 0 ? std::fmod(*v + 0.02f * static_cast<float>(dx) + 1.0f, 1.0f) : step(*v, 0.04f * static_cast<float>(dx), 0.0f, 1.0f);
+                changed = true;
+            }
+            break;
+        }
+        }
+        Text(184, y + 14, 25, Pal().text, Fit(25, i18n::Tr(label), 380, false).c_str());
+        if (fraction >= 0.0f) {
+            const ImVec2 ta = g.P(560, y + 24), tb = g.P(900, y + 32);
+            g.dl->AddRectFilled(ta, tb, SwitchTheme::WithAlpha(Pal().text, 0.22f), 4.0f * g.s);
+            g.dl->AddRectFilled(ta, ImVec2(ta.x + (tb.x - ta.x) * std::clamp(fraction, 0.0f, 1.0f), tb.y), Pal().accent, 4.0f * g.s);
+            g.dl->AddCircleFilled(ImVec2(ta.x + (tb.x - ta.x) * std::clamp(fraction, 0.0f, 1.0f), (ta.y + tb.y) * 0.5f), 9.0f * g.s,
+                                  Pal().text);
+            TextRight(1010, y + 14, 23, Pal().muted, value.c_str());
+        } else {
+            TextRight(1010, y + 14, 25, Pal().muted, value.c_str());
+        }
+        if (swatchOn) {
+            g.dl->AddCircleFilled(g.P(1068, y + 28), 14.0f * g.s,
+                                  IM_COL32((swatch >> 16) & 255, (swatch >> 8) & 255, swatch & 255, 255));
+            g.dl->AddCircle(g.P(1068, y + 28), 14.0f * g.s, IM_COL32(255, 255, 255, 200), 0, 2.0f * g.s);
+        }
+        if (clicked || (g_in.activate && selected)) {
+            if (row == kRowSave) {
+                t.name = FreshThemeName();
+                std::error_code ec;
+                fs::create_directories(kThemeFolder, ec);
+                const std::string path = std::string(kThemeFolder) + "/" + t.name + ".json";
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << SwitchTheme::ToJson(t);
+                out.close();
+                t.id = "file:" + t.name + ".json";
+                t.sourceFile.clear();
+                t.hasImage = false;
+                SwitchTheme::Use(t);
+                g_backgroundDirty = true;
+                SwitchTheme::SaveFile(kThemeFile);
+                ui.themesLoaded = false;
+                Notify(ui, Fmt("Saved as %s", t.name.c_str()), Pal().good, 4);
+            } else if (row == kRowReset) {
+                SwitchTheme::Use(g_edit.before);
+                g_backgroundDirty = true;
+                g_editActive = false;
+                BeginEdit();
+                Notify(ui, "Back to how it was.", Pal().good, 3);
+            }
+        }
+        ImGui::PopID();
+        y += 62;
+    }
+    for (int i = first + kVisible; i < kEditRows; ++i) {
+        NextItem(true);
+    }
+    if (changed) {
+        ApplyEdit();
+        g_backgroundDirty = true;
+    }
+    if (g_in.back) {
+        // Leaving keeps what you made: it stays in use and is saved as the launcher's theme.
+        SwitchTheme::SaveFile(kThemeFile);
+        g_editActive = false;
+        ui.themesLoaded = false;
+        Go(ui, Screen::Theme);
+    }
+    DrawMessage(ui);
+    DrawFooter({{'A', "Select"}, {'B', "Done"}}, "");
+}
+
 void DrawPlaceholder(Ui& ui, const char* title) {
     DrawHeader(title, "");
     TextCentered(640, 300, 30, Pal().text, "Coming up.");
@@ -2243,10 +3253,10 @@ void DrawFrame(Ui& ui) {
         case Screen::Mods: DrawMods(ui); break;
         case Screen::Mii: DrawMii(ui); break;
         case Screen::Theme: DrawTheme(ui); break;
-        case Screen::Rooms: DrawPlaceholder(ui, "Rooms"); break;
-        case Screen::Ranks: DrawPlaceholder(ui, "Ranks"); break;
-        case Screen::Profile: DrawMii(ui); break;
-        case Screen::ThemeEdit: DrawPlaceholder(ui, "Theme"); break;
+        case Screen::Rooms: DrawRooms(ui); break;
+        case Screen::Ranks: DrawRanks(ui); break;
+        case Screen::Profile: DrawProfile(ui); break;
+        case Screen::ThemeEdit: DrawThemeEdit(ui); break;
         }
         g_tabbed = false;
         }
@@ -2403,6 +3413,7 @@ bool SwitchRunLauncher() {
     // Leaving with a download still running (the HOME menu closing the app): stop it and release
     // the network before anything else runs.
     ui.retroJob.reset();
+    StopOnlineWorkers();
     CloseRetroNetwork(ui);
     launcherIo.ConfigFlags = savedConfigFlags;
     g_ui = nullptr;
