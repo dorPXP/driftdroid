@@ -62,9 +62,9 @@ std::string ToJson(const Theme& theme);
 bool LoadFile(const char* path);
 bool SaveFile(const char* path);
 
-// The picture of the theme in use, decoded and scaled to fill a 16:9 screen (RGBA8, at most
+// The picture inside the theme file [themeFile], decoded and scaled to fill a 16:9 screen (RGBA8, at most
 // 1280x720). False when the theme has no picture or it cannot be read.
-bool LoadBackgroundPixels(std::vector<unsigned char>* rgba, int* width, int* height);
+bool LoadBackgroundPixels(const std::string& themeFile, std::vector<unsigned char>* rgba, int* width, int* height);
 // The launcher uploads those pixels and hands the texture back; 0 means "no picture".
 void SetBackgroundTexture(ImTextureID texture);
 // Where the theme in use came from (a file path) or empty for a preset.

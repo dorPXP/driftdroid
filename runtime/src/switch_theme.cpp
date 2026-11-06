@@ -614,11 +614,11 @@ bool SaveFile(const char* path) {
     return static_cast<bool>(out);
 }
 
-bool LoadBackgroundPixels(std::vector<unsigned char>* rgba, int* width, int* height) {
-    if (!g_theme.hasImage || g_theme.sourceFile.empty()) {
+bool LoadBackgroundPixels(const std::string& themeFile, std::vector<unsigned char>* rgba, int* width, int* height) {
+    if (themeFile.empty()) {
         return false;
     }
-    std::ifstream in(g_theme.sourceFile, std::ios::binary);
+    std::ifstream in(themeFile, std::ios::binary);
     if (!in) {
         return false;
     }

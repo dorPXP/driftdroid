@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <chrono>
@@ -103,6 +104,9 @@ struct PadInput {
     bool bEdge = false;
     bool xEdge = false;
     bool yEdge = false;
+    bool lEdge = false;
+    bool rEdge = false;
+    bool plusEdge = false;
     // Resolved once per frame.
     int moveX = 0;
     int moveY = 0;
@@ -110,6 +114,9 @@ struct PadInput {
     bool back = false;
     bool x = false;
     bool y = false;
+    bool prevTab = false;
+    bool nextTab = false;
+    bool plus = false;
     // Presses in the first moment after start are ignored: A is usually still held from hbmenu.
     Clock::time_point armedAt{};
 };
@@ -136,6 +143,9 @@ void FeedInput(const SDL_Event& event) {
         case SDL_GAMEPAD_BUTTON_EAST: if (down) g_in.bEdge = true; break;   // B
         case SDL_GAMEPAD_BUTTON_WEST: if (down) g_in.xEdge = true; break;   // X
         case SDL_GAMEPAD_BUTTON_NORTH: if (down) g_in.yEdge = true; break;  // Y
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: if (down) g_in.lEdge = true; break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: if (down) g_in.rEdge = true; break;
+        case SDL_GAMEPAD_BUTTON_START: if (down) g_in.plusEdge = true; break;
         default: break;
         }
     } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
@@ -184,6 +194,12 @@ void ResolveInput() {
     g_in.back = armed && g_in.bEdge;
     g_in.x = armed && g_in.xEdge;
     g_in.y = armed && g_in.yEdge;
+    g_in.prevTab = armed && g_in.lEdge;
+    g_in.nextTab = armed && g_in.rEdge;
+    g_in.plus = armed && g_in.plusEdge;
+    g_in.lEdge = false;
+    g_in.rEdge = false;
+    g_in.plusEdge = false;
     g_in.aEdge = false;
     g_in.bEdge = false;
     g_in.xEdge = false;
@@ -287,6 +303,8 @@ const char* Glyph(char button) {
         case 'X': return "\xEE\x83\xA2";
         case 'Y': return "\xEE\x83\xA3";
         case 'L': return "\xEE\x83\xA4";
+        case 'R': return "\xEE\x83\xA5";
+        case '+': return "\xEE\x83\xAF";
         default: break;
         }
     }
@@ -301,16 +319,38 @@ const char* Glyph(char button) {
 
 // The launcher's background: by default the Android launcher's dark checkerboard drifting slowly down
 // and to the right; a theme may replace it with a gradient (see switch_theme.cpp).
-bool g_backgroundDirty = true;  // the theme changed: look at its picture again before drawing
+bool g_backgroundDirty = true;  // the theme changed: look at its picture again
 
-// Decodes and uploads the picture of a theme file, once per picture. The texture cannot be freed,
-// so the number of different pictures per session is capped.
+// Decodes the picture of a theme file on a worker thread (a big photo takes seconds on the console) and
+// uploads it from the main thread when it is ready. The texture cannot be freed, so the number of
+// different pictures per session is capped. Called every frame; cheap when nothing is happening.
 void RefreshThemeBackground() {
     static std::string uploadedFrom;
     static ImTextureID uploadedTexture = 0;
     static int uploads = 0;
-    g_backgroundDirty = false;
+    static std::thread worker;
+    static std::atomic<int> state{0};  // 0 idle, 1 decoding, 2 finished
+    static std::string decoding;       // the source file the worker is reading
+    static std::vector<unsigned char> pixels;
+    static int width = 0, height = 0;
+    static bool decoded = false;
+
     const SwitchTheme::Theme& theme = SwitchTheme::Current();
+    if (state.load(std::memory_order_acquire) == 2) {
+        worker.join();
+        state.store(0, std::memory_order_relaxed);
+        if (decoded && uploads < 6) {
+            ++uploads;
+            uploadedTexture = aurora_imgui_add_texture(static_cast<uint32_t>(width), static_cast<uint32_t>(height), pixels.data());
+            uploadedFrom = decoding;
+        }
+        std::vector<unsigned char>().swap(pixels);
+        g_backgroundDirty = true;  // maybe the theme changed while the worker ran
+    }
+    if (!g_backgroundDirty || state.load(std::memory_order_relaxed) == 1) {
+        return;
+    }
+    g_backgroundDirty = false;
     if (!theme.hasImage) {
         SwitchTheme::SetBackgroundTexture(0);
         return;
@@ -319,22 +359,29 @@ void RefreshThemeBackground() {
         SwitchTheme::SetBackgroundTexture(uploadedTexture);
         return;
     }
-    std::vector<unsigned char> pixels;
-    int width = 0, height = 0;
-    if (uploads >= 6 || !SwitchTheme::LoadBackgroundPixels(&pixels, &width, &height)) {
-        SwitchTheme::SetBackgroundTexture(0);
+    SwitchTheme::SetBackgroundTexture(0);  // the gradient shows until the picture is ready
+    if (uploads >= 6) {
         return;
     }
-    ++uploads;
-    uploadedTexture = aurora_imgui_add_texture(static_cast<uint32_t>(width), static_cast<uint32_t>(height), pixels.data());
-    uploadedFrom = theme.sourceFile;
-    SwitchTheme::SetBackgroundTexture(uploadedTexture);
+    decoding = theme.sourceFile;
+    decoded = false;
+    state.store(1, std::memory_order_relaxed);
+    worker = std::thread([] {
+        int w = 0, h = 0;
+        std::vector<unsigned char> out;
+        // `decoding` is not touched by the main thread while the worker runs.
+        decoded = SwitchTheme::LoadBackgroundPixels(decoding, &out, &w, &h);
+        if (decoded) {
+            pixels = std::move(out);
+            width = w;
+            height = h;
+        }
+        state.store(2, std::memory_order_release);
+    });
 }
 
 void DrawBackground() {
-    if (g_backgroundDirty) {
-        RefreshThemeBackground();
-    }
+    RefreshThemeBackground();
     static const Clock::time_point start = Clock::now();
     const float seconds = std::chrono::duration<float>(Clock::now() - start).count();
     SwitchTheme::DrawBackdrop(g.dl, g.display, seconds, g.s);
@@ -369,7 +416,15 @@ ImTextureID ArtTexture(Art& art) {
 }
 
 // Title block shared by every screen.
+bool g_tabbed = false;  // the tab bar is showing: the page title is the tab, only its subtitle is drawn
+
 void DrawHeader(const char* title, const char* subtitle) {
+    if (g_tabbed) {
+        if (subtitle != nullptr && subtitle[0] != 0) {
+            Text(64, 92, 20, Pal().muted, subtitle);
+        }
+        return;
+    }
     Text(64, 40, 40, Pal().text, title);
     g.dl->AddRectFilled(g.P(64, 94), g.P(64 + 56, 98), Pal().accent, 2.0f * g.s);
     if (subtitle != nullptr && subtitle[0] != 0) {
@@ -385,7 +440,12 @@ struct Hint {
 void DrawFooter(const std::vector<Hint>& hints, const std::string& rightText) {
     g.dl->AddLine(g.P(64, 650), g.P(1216, 650), Pal().border, 1.0f * g.s);
     float x = 64;
-    for (const Hint& hint : hints) {
+    std::vector<Hint> all = hints;
+    if (g_tabbed) {
+        all.push_back({'L', "Tabs"});
+        all.push_back({'+', "Theme"});
+    }
+    for (const Hint& hint : all) {
         Text(x, 664, 26, Pal().text, Glyph(hint.button));
         x += TextWidth(26, Glyph(hint.button)) / g.s + 10;
         Text(x, 667, 20, Pal().muted, hint.label);
@@ -430,7 +490,7 @@ bool Button(const char* id, const char* label, const char* sub, float x, float y
         fill = active ? Pal().accentHi : Pal().accent;
         subColor = IM_COL32(222, 235, 255, 255);
         if (!Pal().classic) {
-            textColor = SwitchTheme::TextOn(fill);
+            textColor = SwitchTheme::TextOn(Pal().accent);
             subColor = SwitchTheme::WithAlpha(textColor, 0.82f);
         }
     } else if (tone == Tone::Danger) {
@@ -560,7 +620,7 @@ bool GreyButton(const char* id, const char* label, float x, float y, float w, fl
 // State
 // ---------------------------------------------------------------------------------------------
 
-enum class Screen { Home, Import, Dialog, Progress, Done, Browse, RetroDialog, RetroProgress, Mods, Mii, Theme };
+enum class Screen { Home, Import, Dialog, Progress, Done, Browse, RetroDialog, RetroProgress, Mods, Mii, Theme, Rooms, Ranks, Profile, ThemeEdit };
 
 struct BrowseEntry {
     std::string name;
@@ -585,6 +645,7 @@ struct Ui {
     int itemCount = 0;                   // items on the previous frame's screen (0 = unknown)
     bool selMoved = false;               // the highlight moved this frame: scroll it into view
     bool navHorizontal = false;          // left/right moves the highlight instead of up/down
+    bool navBoth = false;                // left/right and up/down both walk the items in drawing order
     std::vector<char> enabled;           // this frame, per item
     std::vector<char> prevEnabled;       // previous frame, used to skip disabled items
     bool starting = false;   // Play pressed: show the splash, then hand over to the game
@@ -647,6 +708,7 @@ void Go(Ui& ui, Screen screen) {
     ui.sel = 0;
     ui.selMoved = true;
     ui.navHorizontal = screen == Screen::Dialog || screen == Screen::RetroDialog;
+    ui.navBoth = screen == Screen::Home;
 }
 
 // Claims the next selectable item slot for this frame.
@@ -734,6 +796,110 @@ bool QueueRetroRewind() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Tabs: the same five pages as the phone launcher
+// ---------------------------------------------------------------------------------------------
+
+constexpr int kTabCount = 5;
+constexpr Screen kTabScreens[kTabCount] = {Screen::Home, Screen::Mods, Screen::Rooms, Screen::Ranks, Screen::Profile};
+constexpr const char* kTabNames[kTabCount] = {"Home", "Mods", "Rooms", "Ranks", "Profile"};
+
+int TabOf(Screen screen) {
+    for (int i = 0; i < kTabCount; ++i) {
+        if (kTabScreens[i] == screen) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void OpenTab(Ui& ui, int tab);
+
+// Small vector icons for the tabs, drawn in a box of [size] pixels at [c] (the centre).
+void DrawTabIcon(int tab, ImVec2 c, float size, ImU32 col) {
+    ImDrawList* dl = g.dl;
+    const float r = size * 0.5f;
+    const float lw = std::max(1.5f, size * 0.09f);
+    switch (tab) {
+    case 0: {  // house
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col);
+        dl->AddRectFilled(ImVec2(c.x - r * 0.68f, c.y - 1), ImVec2(c.x + r * 0.68f, c.y + r * 0.92f), col, 2.0f * g.s);
+        break;
+    }
+    case 1: {  // puzzle piece
+        dl->AddRectFilled(ImVec2(c.x - r * 0.8f, c.y - r * 0.5f), ImVec2(c.x + r * 0.8f, c.y + r * 0.9f), col, 3.0f * g.s);
+        dl->AddCircleFilled(ImVec2(c.x, c.y - r * 0.62f), r * 0.34f, col);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.8f, c.y + r * 0.2f), r * 0.3f, col);
+        break;
+    }
+    case 2: {  // globe
+        dl->AddCircle(c, r * 0.92f, col, 0, lw);
+        dl->AddEllipse(c, ImVec2(r * 0.42f, r * 0.92f), col, 0.0f, 0, lw * 0.8f);
+        dl->AddLine(ImVec2(c.x - r * 0.92f, c.y), ImVec2(c.x + r * 0.92f, c.y), col, lw * 0.8f);
+        break;
+    }
+    case 3: {  // trophy
+        dl->AddRectFilled(ImVec2(c.x - r * 0.55f, c.y - r * 0.85f), ImVec2(c.x + r * 0.55f, c.y + r * 0.1f), col, 4.0f * g.s,
+                          ImDrawFlags_RoundCornersBottom);
+        dl->AddCircle(ImVec2(c.x - r * 0.62f, c.y - r * 0.45f), r * 0.3f, col, 0, lw * 0.8f);
+        dl->AddCircle(ImVec2(c.x + r * 0.62f, c.y - r * 0.45f), r * 0.3f, col, 0, lw * 0.8f);
+        dl->AddRectFilled(ImVec2(c.x - r * 0.1f, c.y + r * 0.1f), ImVec2(c.x + r * 0.1f, c.y + r * 0.55f), col);
+        dl->AddRectFilled(ImVec2(c.x - r * 0.5f, c.y + r * 0.55f), ImVec2(c.x + r * 0.5f, c.y + r * 0.9f), col, 2.0f * g.s);
+        break;
+    }
+    default: {  // face
+        dl->AddCircle(c, r * 0.92f, col, 0, lw);
+        dl->AddCircleFilled(ImVec2(c.x - r * 0.32f, c.y - r * 0.15f), r * 0.12f, col);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.32f, c.y - r * 0.15f), r * 0.12f, col);
+        dl->PathArcTo(ImVec2(c.x, c.y + r * 0.05f), r * 0.4f, 0.3f, 2.84f);
+        dl->PathStroke(col, 0, lw * 0.8f);
+        break;
+    }
+    }
+}
+
+// The top bar: the logo, the five tabs as pills (the current one glossy in the accent colour), and
+// a gear for the theme. L and R move between tabs.
+void DrawTabBar(Ui& ui) {
+    const int current = TabOf(ui.screen);
+    const float top = 14, h = 54, pillW = 158, gap = 6;
+    const float total = kTabCount * pillW + (kTabCount - 1) * gap;
+    const float left = 1216 - 56 - total;
+    g.dl->AddImage(ArtTexture(g_logo), g.P(64, 18), g.P(64 + 215, 18 + 40));
+    for (int i = 0; i < kTabCount; ++i) {
+        const float x = left + i * (pillW + gap);
+        const ImVec2 a = g.P(x, top);
+        const ImVec2 b = g.P(x + pillW, top + h);
+        const bool on = i == current;
+        if (on) {
+            SwitchTheme::FillSurface(g.dl, a, b, Pal().accent, 27.0f * g.s, true, true);
+        }
+        const ImU32 col = on ? SwitchTheme::TextOn(Pal().accent) : SwitchTheme::WithAlpha(Pal().text, 0.62f);
+        DrawTabIcon(i, g.P(x + 34, top + h * 0.5f), 26.0f * g.s, col);
+        const std::string label = Fit(21, i18n::Tr(kTabNames[i]), pillW - 70, false);
+        Text(x + 56, top + 15, 21, col, label.c_str());
+    }
+    // The gear: the theme.
+    const ImVec2 gc = g.P(1216 - 18, top + h * 0.5f);
+    const ImU32 gearCol = SwitchTheme::WithAlpha(Pal().text, 0.75f);
+    g.dl->AddCircle(gc, 11.0f * g.s, gearCol, 0, 4.0f * g.s);
+    for (int i = 0; i < 8; ++i) {
+        const float ang = static_cast<float>(i) * 3.14159265f / 4.0f;
+        g.dl->AddLine(ImVec2(gc.x + std::cos(ang) * 12.0f * g.s, gc.y + std::sin(ang) * 12.0f * g.s),
+                      ImVec2(gc.x + std::cos(ang) * 17.0f * g.s, gc.y + std::sin(ang) * 17.0f * g.s), gearCol, 5.0f * g.s);
+    }
+    g.dl->AddLine(g.P(64, top + h + 8), g.P(1216, top + h + 8), SwitchTheme::WithAlpha(Pal().border, 0.55f), 1.0f * g.s);
+
+    if (g_in.prevTab || g_in.nextTab) {
+        const int next = (std::max(current, 0) + (g_in.nextTab ? 1 : kTabCount - 1)) % kTabCount;
+        OpenTab(ui, next);
+    }
+    if (g_in.plus) {
+        ui.themesLoaded = false;
+        Go(ui, Screen::Theme);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Home
 // ---------------------------------------------------------------------------------------------
 
@@ -748,76 +914,170 @@ bool InAppletMode() {
 constexpr const char* kAppletModeNotice =
     "Opened from the Album: too little memory for the game. Start DriftDroid from its Home tile.";
 
-// Laid out like the Android launcher: logo, "Kart Channel", the game banners, then the small grey
-// buttons and a status line.
+void OpenTab(Ui& ui, int tab) {
+    switch (kTabScreens[tab]) {
+    case Screen::Mods: ui.modsLoaded = false; break;
+    default: break;
+    }
+    Go(ui, kTabScreens[tab]);
+}
+
+// A small slanted accent bar and a label, the phone launcher's section heading.
+void SectionLabel(float x, float y, const char* text) {
+    const ImVec2 a = g.P(x, y + 2), b = g.P(x + 12, y + 26);
+    g.dl->AddQuadFilled(ImVec2(a.x + 4 * g.s, a.y), ImVec2(b.x + 4 * g.s, a.y), ImVec2(b.x, b.y), ImVec2(a.x, b.y), Pal().accent);
+    Text(x + 26, y, 22, Pal().muted, text);
+}
+
+// A wide rounded button with a centred label, drawn through the theme. Returns true when activated.
+bool PillButton(const char* id, const char* label, float x, float y, float w, float h, Tone tone, bool playIcon = false) {
+    const int index = NextItem(true);
+    ImGui::SetCursorScreenPos(g.P(x, y));
+    const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    const bool selected = index == SelectedItem();
+    const bool pressed = clicked || (g_in.activate && selected);
+    const bool active = selected || ImGui::IsItemActive();
+    const ImVec2 a = ImGui::GetItemRectMin();
+    const ImVec2 b = ImGui::GetItemRectMax();
+    const float radius = h * 0.5f * g.s;
+    ImU32 fill = tone == Tone::Primary ? Pal().accent : (active ? Pal().panelHi : Pal().panel);
+    if (tone == Tone::Primary && active) {
+        fill = Pal().accentHi;
+    }
+    SwitchTheme::FillSurface(g.dl, a, b, fill, radius, tone == Tone::Primary, active);
+    if (active) {
+        g.dl->AddRect(ImVec2(a.x - 3 * g.s, a.y - 3 * g.s), ImVec2(b.x + 3 * g.s, b.y + 3 * g.s),
+                      IM_COL32(255, 255, 255, 235), radius + 3 * g.s, 0, 3.0f * g.s);
+    }
+    const ImU32 text = tone == Tone::Primary && !Pal().classic ? SwitchTheme::TextOn(Pal().accent) : Pal().text;
+    const std::string fitted = Fit(26, i18n::Tr(label), w - 90, false);
+    const float tw = TextWidth(26, fitted.c_str()) / g.s;
+    const float iconW = playIcon ? 30.0f : 0.0f;
+    const float startX = x + w * 0.5f - (tw + iconW) * 0.5f;
+    if (playIcon) {
+        const ImVec2 c = g.P(startX + 9, y + h * 0.5f);
+        g.dl->AddTriangleFilled(ImVec2(c.x - 8 * g.s, c.y - 11 * g.s), ImVec2(c.x - 8 * g.s, c.y + 11 * g.s),
+                                ImVec2(c.x + 12 * g.s, c.y), text);
+    }
+    Text(startX + iconW, y + h * 0.5f - 15, 26, text, fitted.c_str());
+    return pressed;
+}
+
+// One game card: banner, name, a status line, the big Play pill and (optionally) the round "more" button.
+// [playLabel] is "Play" or what is missing; [playPrimary] false draws the pill in the neutral tone.
+struct CardResult {
+    bool play = false;
+    bool more = false;
+};
+
+CardResult GameCard(const char* id, Art& art, float x, float y, float w, float h, const char* name, const char* status,
+                    ImU32 dot, const char* playLabel, bool playPrimary, bool showMore) {
+    CardResult out;
+    ImGui::PushID(id);
+    const float radius = 22.0f * g.s;
+    const float bannerH = w * static_cast<float>(art.height) / static_cast<float>(art.width);
+    SwitchTheme::FillSurface(g.dl, g.P(x, y), g.P(x + w, y + h), Pal().panel, radius, false, false);
+    g.dl->AddImageRounded(ArtTexture(art), g.P(x, y), g.P(x + w, y + bannerH), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
+                          radius, ImDrawFlags_RoundCornersTop);
+    Text(x + 28, y + bannerH + 16, 34, Pal().text, name);
+    g.dl->AddCircleFilled(g.P(x + 36, y + bannerH + 74), 6.0f * g.s, dot);
+    const std::string st = Fit(21, i18n::Tr(status), w - 90, false);
+    Text(x + 54, y + bannerH + 62, 21, Pal().muted, st.c_str());
+    const float py = y + h - 24 - 62;
+    const float pw = w - 48 - (showMore ? 74.0f : 0.0f);
+    out.play = PillButton("##play", playLabel, x + 24, py, pw, 62, playPrimary ? Tone::Primary : Tone::Normal, playPrimary);
+    if (showMore) {
+        // The round "more" button: three dots.
+        const int index = NextItem(true);
+        ImGui::SetCursorScreenPos(g.P(x + w - 24 - 62, py));
+        const bool clicked = ImGui::InvisibleButton("##more", g.Sz(62, 62));
+        const bool selected = index == SelectedItem();
+        const bool active = selected || ImGui::IsItemActive();
+        const ImVec2 a = ImGui::GetItemRectMin();
+        const ImVec2 b = ImGui::GetItemRectMax();
+        SwitchTheme::FillSurface(g.dl, a, b, active ? Pal().panelHi : Pal().panel, 31.0f * g.s, false, active);
+        const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        for (int i = -1; i <= 1; ++i) {
+            g.dl->AddCircleFilled(ImVec2(c.x, c.y + static_cast<float>(i) * 14.0f * g.s), 4.5f * g.s, Pal().text);
+        }
+        if (active) {
+            g.dl->AddRect(ImVec2(a.x - 3 * g.s, a.y - 3 * g.s), ImVec2(b.x + 3 * g.s, b.y + 3 * g.s),
+                          IM_COL32(255, 255, 255, 235), 34.0f * g.s, 0, 3.0f * g.s);
+        }
+        out.more = clicked || (g_in.activate && selected);
+    }
+    ImGui::PopID();
+    return out;
+}
+
+// The Home tab, laid out like the phone launcher: a "Start grid" of game cards, then a few tools.
 void DrawHome(Ui& ui) {
     const bool retroRewind = RuntimeProduct::IsRetroRewind();
     const bool installed = ui.dataState == DataState::Ready;
     static const bool appletMode = InAppletMode();
 
-    g.dl->AddImage(ArtTexture(g_logo), g.P(640 - 215, 22), g.P(640 + 215, 22 + 80));
-    TextCentered(640, 98, 20, IM_COL32(0xDD, 0xDD, 0xDD, 230), "Kart Channel");
-
-    const char* status = "Import your own Mario Kart Wii (PAL) disc image to get started.";
-    ImU32 dot = Pal().warn;
-    switch (ui.dataState) {
-    case DataState::Ready:
-        status = "Mario Kart Wii (PAL) is ready to play.";
-        dot = Pal().good;
-        break;
-    case DataState::Partial:
-        status = "A previous import did not complete. Import again to finish it.";
-        break;
-    case DataState::Outdated:
-        status = "This version needs your game files unpacked again.";
-        break;
-    case DataState::Missing:
-        break;
-    }
-    if (retroRewind && installed) {
-        if (ui.retroRewindPack) {
-            status = "Mario Kart Wii (PAL) and the Retro Rewind pack are ready.";
-        } else {
-            status = "The Retro Rewind pack is not on the SD card yet. Select the banner to download it.";
-            dot = Pal().warn;
-        }
-    }
-    if (appletMode) {
-        status = kAppletModeNotice;
-        dot = Pal().bad;
-    }
-
     const auto openImport = [&ui] {
         ui.images = SwitchImport::FindDiscImages();
         Go(ui, Screen::Import);
     };
-
     if (ui.focusPending) {
-        ui.sel = 0;  // the first banner: Play, or the way into Import when nothing is installed
+        ui.sel = 0;  // the first card's Play
     }
-    const float bw = 520, bh = 119, bx = 640 - bw * 0.5f;
-    float y = 138;
-    if (!retroRewind) {
-        if (BannerButton("##play", g_baseBanner, bx, y, bw, bh, installed ? nullptr : "Install with ISO/WBFS")) {
-            if (installed && appletMode) {
-                Notify(ui, kAppletModeNotice, Pal().bad, 8);
-            } else if (installed) {
-                ui.starting = true;
-            } else {
-                openImport();
+
+    SectionLabel(64, 96, "Start grid");
+    const float cw = 560, ch = 330, cy = 128;
+    const bool two = !retroRewind;
+    float cx = two ? 64.0f : 360.0f;
+
+    // Retro Rewind
+    {
+        const char* label = "Play";
+        bool primary = true;
+        const char* status = "Ready";
+        ImU32 dot = Pal().good;
+        if (!two) {
+            if (!installed) {
+                label = "Install with ISO/WBFS";
+                primary = false;
+                status = "Install Mario Kart Wii first";
+                dot = Pal().warn;
+            } else if (!ui.retroRewindPack) {
+                label = kRetroRewindDownloadLabel;
+                primary = false;
+                status = "The Retro Rewind pack is not on the SD card yet";
+                dot = Pal().warn;
             }
-        }
-        y += bh + 16;
-        const char* locked = nullptr;
-        if (!ui.retroRewindApp) {
-            locked = "Needs RetroRewind.nro";
+        } else if (!ui.retroRewindApp) {
+            label = "Needs RetroRewind.nro";
+            primary = false;
+            status = "Put RetroRewind.nro in /switch/WiiCompiled";
+            dot = Pal().warn;
         } else if (!ui.retroRewindPack) {
-            locked = kRetroRewindDownloadLabel;
+            label = kRetroRewindDownloadLabel;
+            primary = false;
+            status = "The Retro Rewind pack is not on the SD card yet";
+            dot = Pal().warn;
         } else if (!installed) {
-            locked = "Install the game first";
+            label = "Install the game first";
+            primary = false;
+            status = "Install Mario Kart Wii first";
+            dot = Pal().warn;
         }
-        if (BannerButton("##retro", g_retroBanner, bx, y, bw, bh, locked)) {
-            if (locked != nullptr) {
+        const bool locked = !primary;
+        const bool more = two ? (ui.retroRewindApp && ui.retroRewindPack) : ui.retroRewindPack;
+        const CardResult r = GameCard("rr", g_retroBanner, cx, cy, cw, ch, "Retro Rewind", status, dot, label, primary, more);
+        if (r.play) {
+            if (!two) {
+                if (!locked && appletMode) {
+                    Notify(ui, kAppletModeNotice, Pal().bad, 8);
+                } else if (!locked) {
+                    ui.starting = true;
+                } else if (!installed) {
+                    openImport();
+                } else {
+                    Go(ui, Screen::RetroDialog);
+                }
+            } else if (locked) {
                 if (!ui.retroRewindApp) {
                     Notify(ui, "Put RetroRewind.nro in /switch/WiiCompiled on the SD card.");
                 } else if (!ui.retroRewindPack) {
@@ -833,71 +1093,51 @@ void DrawHome(Ui& ui) {
                 Notify(ui, "Could not start Retro Rewind from here.");
             }
         }
-        if (ui.retroRewindApp && ui.retroRewindPack && DotsButton("##retro-more", bx + bw + 14, y + 12, 64, bh - 24)) {
+        if (r.more) {
             Go(ui, Screen::RetroDialog);
         }
-        y += bh + 22;
-    } else {
-        const char* locked = nullptr;
+    }
+    // Mario Kart Wii (only in the base game's launcher)
+    if (two) {
+        cx += cw + 32;
+        const char* status = "Ready";
+        ImU32 dot = Pal().good;
+        const char* label = "Play";
         if (!installed) {
-            locked = "Install with ISO/WBFS";
-        } else if (!ui.retroRewindPack) {
-            locked = kRetroRewindDownloadLabel;
+            label = "Install with ISO/WBFS";
+            status = ui.dataState == DataState::Partial ? "A previous import did not complete"
+                     : ui.dataState == DataState::Outdated ? "Your game files need unpacking again"
+                                                           : "Import your Mario Kart Wii (PAL) disc image";
+            dot = Pal().warn;
         }
-        if (BannerButton("##play", g_retroBanner, bx, y, bw, bh, locked)) {
-            if (locked == nullptr && appletMode) {
+        const CardResult r = GameCard("mkw", g_baseBanner, cx, cy, cw, ch, "Mario Kart Wii", status, dot, label, installed, false);
+        if (r.play) {
+            if (installed && appletMode) {
                 Notify(ui, kAppletModeNotice, Pal().bad, 8);
-            } else if (locked == nullptr) {
+            } else if (installed) {
                 ui.starting = true;
-            } else if (!installed) {
-                openImport();
             } else {
-                Go(ui, Screen::RetroDialog);
+                openImport();
             }
         }
-        if (ui.retroRewindPack && DotsButton("##retro-more", bx + bw + 14, y + 12, 64, bh - 24)) {
-            Go(ui, Screen::RetroDialog);
-        }
-        y += bh + 22;
     }
 
-    // Two columns of small buttons, as the Android launcher's utility rows; up/down walks them
-    // left to right, top to bottom.
-    const float gw = 480, gh = 46, gx = 640 - gw * 0.5f, gstep = 54;
-    const float half = (gw - 12) * 0.5f, gx2 = gx + half + 12;
-    if (GreyButton("##import", installed ? "Reinstall game..." : "Import game...", gx, y, half, gh)) {
+    // Tools
+    SectionLabel(64, 478, "Tools");
+    const float tw = 370, th = 52, ty = 512, tgap = 21;
+    if (GreyButton("##import", installed ? "Reinstall game..." : "Import game...", 64, ty, tw, th)) {
         openImport();
     }
-    if (GreyButton("##mods", "Mods...", gx2, y, half, gh)) {
-        ui.modsLoaded = false;
-        Go(ui, Screen::Mods);
-    }
-    y += gstep;
-    if (GreyButton("##mii", "Mii data...", gx, y, half, gh)) {
-        Go(ui, Screen::Mii);
-    }
-    if (GreyButton("##browse", "Browse SD card...", gx2, y, half, gh)) {
+    if (GreyButton("##browse", "Browse SD card...", 64 + tw + tgap, ty, tw, th)) {
         Go(ui, Screen::Browse);
         ui.entriesLoaded = false;
         ui.focusName.clear();
     }
-    y += gstep;
-    if (GreyButton("##theme", "Theme...", gx, y, half, gh)) {
-        ui.themesLoaded = false;
-        Go(ui, Screen::Theme);
-    }
-    if (GreyButton("##quit", "Quit", gx2, y, half, gh)) {
+    if (GreyButton("##quit", "Quit", 64 + 2 * (tw + tgap), ty, tw, th)) {
         ui.quit = true;
     }
-    y += gstep + 6;
-
-    // Status line, centred, with the coloured dot in front (hidden while a message shows there).
-    if (ui.message.empty()) {
-        const std::string text = Fit(19, status, 900, false);
-        const float width = TextWidth(19, text.c_str()) / g.s;
-        const float sy = std::min(y, 614.0f);
-        g.dl->AddCircleFilled(g.P(640 - width * 0.5f - 16, sy + 12), 6.0f * g.s, dot);
-        TextCentered(640, sy, 19, IM_COL32(0xDD, 0xDD, 0xDD, 255), text.c_str());
+    if (appletMode && ui.message.empty()) {
+        TextCentered(640, 590, 20, Pal().bad, kAppletModeNotice);
     }
     ui.focusPending = false;
     DrawMessage(ui);
@@ -1935,6 +2175,15 @@ void DrawStarting() {
     TextCentered(640, 340, 40, IM_COL32(255, 255, 255, 255), "DriftDroid");
 }
 
+void DrawPlaceholder(Ui& ui, const char* title) {
+    DrawHeader(title, "");
+    TextCentered(640, 300, 30, Pal().text, "Coming up.");
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawFooter({{'B', "Back"}}, "");
+}
+
 void DrawFrame(Ui& ui) {
     const ImGuiIO& io = ImGui::GetIO();
     g.display = io.DisplaySize;
@@ -1945,7 +2194,8 @@ void DrawFrame(Ui& ui) {
     // Move the highlight (up/down in lists, left/right in dialogs), skipping disabled items.
     const Screen screenAtStart = ui.screen;
     {
-        const int step = ui.navHorizontal ? g_in.moveX : g_in.moveY;
+        const int step = ui.navBoth ? (g_in.moveY != 0 ? g_in.moveY : g_in.moveX)
+                                    : (ui.navHorizontal ? g_in.moveX : g_in.moveY);
         if (step != 0 && ui.itemCount > 0) {
             const int dir = step > 0 ? 1 : -1;
             int next = ui.sel;
@@ -1977,6 +2227,10 @@ void DrawFrame(Ui& ui) {
             ++ui.startFrames;
         } else {
         DrawBackground();
+        g_tabbed = TabOf(ui.screen) >= 0 && !ui.zipJob;
+        if (g_tabbed) {
+            DrawTabBar(ui);
+        }
         switch (ui.screen) {
         case Screen::Home: DrawHome(ui); break;
         case Screen::Import: DrawImport(ui); break;
@@ -1989,7 +2243,12 @@ void DrawFrame(Ui& ui) {
         case Screen::Mods: DrawMods(ui); break;
         case Screen::Mii: DrawMii(ui); break;
         case Screen::Theme: DrawTheme(ui); break;
+        case Screen::Rooms: DrawPlaceholder(ui, "Rooms"); break;
+        case Screen::Ranks: DrawPlaceholder(ui, "Ranks"); break;
+        case Screen::Profile: DrawMii(ui); break;
+        case Screen::ThemeEdit: DrawPlaceholder(ui, "Theme"); break;
         }
+        g_tabbed = false;
         }
     }
     ImGui::End();
