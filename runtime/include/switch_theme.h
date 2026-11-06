@@ -27,6 +27,12 @@ struct Theme {
     float angle = 90.0f;
     float panelAlpha = 0.30f;
     float cornerScale = 1.0f;
+    // A theme file exported from the phone can carry a picture (base64 in the file). Only the
+    // facts are kept here; the picture is read from [sourceFile] when the theme is used.
+    bool hasImage = false;
+    float dim = 0.35f;    // how much the picture is darkened, 0..1
+    float luma = -1.0f;   // average brightness of the picture as measured on the phone, -1 = unknown
+    std::string sourceFile;
 };
 
 // Colours the launcher's widgets read. Derived from the theme; the Classic preset reproduces the
@@ -55,6 +61,14 @@ bool ParseThemeJson(const std::string& text, Theme* out);
 std::string ToJson(const Theme& theme);
 bool LoadFile(const char* path);
 bool SaveFile(const char* path);
+
+// The picture of the theme in use, decoded and scaled to fill a 16:9 screen (RGBA8, at most
+// 1280x720). False when the theme has no picture or it cannot be read.
+bool LoadBackgroundPixels(std::vector<unsigned char>* rgba, int* width, int* height);
+// The launcher uploads those pixels and hands the texture back; 0 means "no picture".
+void SetBackgroundTexture(ImTextureID texture);
+// Where the theme in use came from (a file path) or empty for a preset.
+const std::string& SourceFile();
 
 // --- Drawing ---
 

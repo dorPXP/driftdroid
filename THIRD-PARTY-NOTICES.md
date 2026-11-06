@@ -111,6 +111,11 @@ vendored in `runtime/third_party/toml11`.
 Source: <https://github.com/ToruNiina/toml11/tree/v4.4.0>. Full license text:
 `runtime/third_party/toml11/LICENSE`.
 
+### stb_image 2.30 - public domain / MIT
+Sean Barrett's single-file image loader (`runtime/third_party/stb/stb_image.h`), used by the Switch launcher to
+read the picture inside a theme file (JPEG and PNG only). Dual-licensed as public domain or MIT; this
+project takes the public-domain option.
+
 ### minimp3 - CC0 1.0
 
 Single-header MP3 decoder, used by the Nintendo Switch build's music player

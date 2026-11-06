@@ -301,7 +301,40 @@ const char* Glyph(char button) {
 
 // The launcher's background: by default the Android launcher's dark checkerboard drifting slowly down
 // and to the right; a theme may replace it with a gradient (see switch_theme.cpp).
+bool g_backgroundDirty = true;  // the theme changed: look at its picture again before drawing
+
+// Decodes and uploads the picture of a theme file, once per picture. The texture cannot be freed,
+// so the number of different pictures per session is capped.
+void RefreshThemeBackground() {
+    static std::string uploadedFrom;
+    static ImTextureID uploadedTexture = 0;
+    static int uploads = 0;
+    g_backgroundDirty = false;
+    const SwitchTheme::Theme& theme = SwitchTheme::Current();
+    if (!theme.hasImage) {
+        SwitchTheme::SetBackgroundTexture(0);
+        return;
+    }
+    if (uploadedTexture != 0 && uploadedFrom == theme.sourceFile) {
+        SwitchTheme::SetBackgroundTexture(uploadedTexture);
+        return;
+    }
+    std::vector<unsigned char> pixels;
+    int width = 0, height = 0;
+    if (uploads >= 6 || !SwitchTheme::LoadBackgroundPixels(&pixels, &width, &height)) {
+        SwitchTheme::SetBackgroundTexture(0);
+        return;
+    }
+    ++uploads;
+    uploadedTexture = aurora_imgui_add_texture(static_cast<uint32_t>(width), static_cast<uint32_t>(height), pixels.data());
+    uploadedFrom = theme.sourceFile;
+    SwitchTheme::SetBackgroundTexture(uploadedTexture);
+}
+
 void DrawBackground() {
+    if (g_backgroundDirty) {
+        RefreshThemeBackground();
+    }
     static const Clock::time_point start = Clock::now();
     const float seconds = std::chrono::duration<float>(Clock::now() - start).count();
     SwitchTheme::DrawBackdrop(g.dl, g.display, seconds, g.s);
@@ -1480,6 +1513,11 @@ const char* LookName(SwitchTheme::Look look) {
     }
 }
 
+bool SameTheme(const SwitchTheme::Theme& a, const SwitchTheme::Theme& b) {
+    return a.name == b.name && a.look == b.look && a.top == b.top && a.bottom == b.bottom && a.accent == b.accent &&
+           a.hasImage == b.hasImage;
+}
+
 void LoadThemeList(Ui& ui) {
     ui.themes = SwitchTheme::Presets();
     std::error_code ec;
@@ -1502,6 +1540,7 @@ void LoadThemeList(Ui& ui) {
             SwitchTheme::Theme theme;
             if (SwitchTheme::ParseThemeJson(text.str(), &theme)) {
                 theme.id = "file:" + file.filename().string();
+                theme.sourceFile = file.string();
                 ui.themes.push_back(theme);
             }
         }
@@ -1518,7 +1557,7 @@ void DrawTheme(Ui& ui) {
         const auto& current = SwitchTheme::Current();
         ui.sel = 0;
         for (size_t i = 0; i < ui.themes.size(); ++i) {
-            if (ui.themes[i].id == current.id && ui.themes[i].name == current.name) {
+            if (SameTheme(ui.themes[i], current)) {
                 ui.sel = static_cast<int>(i);
             }
         }
@@ -1536,7 +1575,7 @@ void DrawTheme(Ui& ui) {
     const auto& current = SwitchTheme::Current();
     for (int i = first; i < std::min(count, first + kRows); ++i) {
         const SwitchTheme::Theme& theme = ui.themes[static_cast<size_t>(i)];
-        const bool isCurrent = theme.id == current.id && theme.name == current.name;
+        const bool isCurrent = SameTheme(theme, current);
         const std::string label = Fit(30, theme.name, 700, false);
         std::string sub = i18n::Tr(LookName(theme.look));
         if (isCurrent) {
@@ -1563,6 +1602,7 @@ void DrawTheme(Ui& ui) {
     }
     if (chosen >= 0) {
         SwitchTheme::Use(ui.themes[static_cast<size_t>(chosen)]);
+        g_backgroundDirty = true;
         std::error_code ec;
         fs::create_directories(fs::path(kThemeFile).parent_path(), ec);
         if (SwitchTheme::SaveFile(kThemeFile)) {

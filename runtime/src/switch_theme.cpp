@@ -2,6 +2,13 @@
 
 #include <imgui_internal.h>
 
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include "../third_party/stb/stb_image.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -109,8 +116,16 @@ Palette Derive(const Theme& t) {
         return p;
     }
     p.classic = false;
-    const ImU32 avg = Mix(p.bgTop, p.bgBottom, 0.5f);
-    p.light = Luminance(avg) > 0.5f;
+    ImU32 avg = Mix(p.bgTop, p.bgBottom, 0.5f);
+    if (t.hasImage) {
+        // Over a picture, the light or dark of the panels follows the picture as the launcher shows
+        // it (darkened by [dim]); the colours of the gradient are only a fallback.
+        const float seen = (t.luma >= 0.0f ? t.luma : Luminance(avg)) * (1.0f - t.dim);
+        p.light = seen > 0.5f;
+        avg = p.light ? Rgba(0xE6, 0xEE, 0xF4) : Mix(avg, Rgba(0, 0, 0), 0.6f);
+    } else {
+        p.light = Luminance(avg) > 0.5f;
+    }
     const ImU32 target = p.light ? Rgba(0, 0, 0) : Rgba(255, 255, 255);
     p.checkDark = Mix(avg, Rgba(0, 0, 0), 0.18f);
     p.checkLight = Mix(avg, Rgba(255, 255, 255), 0.10f);
@@ -126,6 +141,7 @@ Palette Derive(const Theme& t) {
 
 Theme g_theme;
 Palette g_palette = Derive(g_theme);
+ImTextureID g_backgroundTexture = 0;
 
 // --- Drawing helpers ---
 
@@ -405,6 +421,37 @@ float Number(const Scalars& s, const char* key, float fallback, float lo, float 
     return ImClamp(v, lo, hi);
 }
 
+bool Base64Decode(const std::string& in, std::vector<unsigned char>* out) {
+    static int table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (int& v : table) v = -1;
+        const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i) table[static_cast<unsigned char>(a[i])] = i;
+        ready = true;
+    }
+    out->clear();
+    out->reserve(in.size() / 4 * 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned char ch : in) {
+        if (ch == '=' || ch == '\n' || ch == '\r' || ch == ' ') {
+            continue;
+        }
+        const int v = table[ch];
+        if (v < 0) {
+            return false;
+        }
+        acc = (acc << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out->push_back(static_cast<unsigned char>((acc >> bits) & 0xFF));
+        }
+    }
+    return !out->empty();
+}
+
 const char* LookId(Look l) {
     switch (l) {
     case Look::Glass: return "glass";
@@ -496,6 +543,10 @@ bool ParseThemeJson(const std::string& text, Theme* out) {
     }
     const auto pattern = s.values.find("pattern");
     t.checker = pattern != s.values.end() && pattern->second == "checker";
+    const auto image = s.values.find("image");
+    t.hasImage = image != s.values.end() && image->second.size() > 64;
+    t.dim = Number(s, "dim", 0.35f, 0.0f, 0.9f);
+    t.luma = Number(s, "luma", -1.0f, -1.0f, 1.0f);
     t.angle = Number(s, "angle", 90.0f, 0.0f, 360.0f);
     t.panelAlpha = Number(s, "panelAlpha", 0.30f, 0.12f, 0.85f);
     t.cornerScale = Number(s, "cornerScale", 1.0f, 0.5f, 1.8f);
@@ -530,8 +581,9 @@ bool LoadFile(const char* path) {
         return false;
     }
     // A saved choice of a built-in preset keeps that preset's id (so Classic keeps its exact palette).
+    t.sourceFile = path;
     for (const Theme& p : Presets()) {
-        if (p.name == t.name && p.look == t.look && p.top == t.top && p.bottom == t.bottom && p.accent == t.accent) {
+        if (!t.hasImage && p.name == t.name && p.look == t.look && p.top == t.top && p.bottom == t.bottom && p.accent == t.accent) {
             t.id = p.id;
             break;
         }
@@ -541,6 +593,19 @@ bool LoadFile(const char* path) {
 }
 
 bool SaveFile(const char* path) {
+    if (g_theme.hasImage && !g_theme.sourceFile.empty()) {
+        // The picture lives only in the theme file it came from, so the saved choice is a copy of it.
+        if (g_theme.sourceFile == path) {
+            return true;
+        }
+        std::ifstream in(g_theme.sourceFile, std::ios::binary);
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!in || !out) {
+            return false;
+        }
+        out << in.rdbuf();
+        return static_cast<bool>(out);
+    }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
         return false;
@@ -549,8 +614,87 @@ bool SaveFile(const char* path) {
     return static_cast<bool>(out);
 }
 
+bool LoadBackgroundPixels(std::vector<unsigned char>* rgba, int* width, int* height) {
+    if (!g_theme.hasImage || g_theme.sourceFile.empty()) {
+        return false;
+    }
+    std::ifstream in(g_theme.sourceFile, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
+    Scalars s;
+    if (!ReadScalars(text.str(), &s)) {
+        return false;
+    }
+    const auto it = s.values.find("image");
+    std::vector<unsigned char> bytes;
+    if (it == s.values.end() || !Base64Decode(it->second, &bytes)) {
+        return false;
+    }
+    s.values.clear();
+    int w = 0, h = 0, comp = 0;
+    if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp) || w <= 0 || h <= 0 ||
+        static_cast<int64_t>(w) * h > 40'000'000) {
+        return false;
+    }
+    unsigned char* src = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (src == nullptr) {
+        return false;
+    }
+    bytes.clear();
+    bytes.shrink_to_fit();
+    // Fill a 1280x720 frame: scale to cover, crop the middle, average the source pixels under each
+    // output pixel so a big photo shrinks smoothly.
+    constexpr int kW = 1280, kH = 720;
+    const float scale = std::max(static_cast<float>(kW) / static_cast<float>(w), static_cast<float>(kH) / static_cast<float>(h));
+    const float cropX = (static_cast<float>(w) * scale - kW) * 0.5f;
+    const float cropY = (static_cast<float>(h) * scale - kH) * 0.5f;
+    rgba->assign(static_cast<size_t>(kW) * kH * 4, 255);
+    for (int y = 0; y < kH; ++y) {
+        const int y0 = std::clamp(static_cast<int>((static_cast<float>(y) + cropY) / scale), 0, h - 1);
+        const int y1 = std::clamp(static_cast<int>(std::ceil((static_cast<float>(y + 1) + cropY) / scale)), y0 + 1, h);
+        for (int x = 0; x < kW; ++x) {
+            const int x0 = std::clamp(static_cast<int>((static_cast<float>(x) + cropX) / scale), 0, w - 1);
+            const int x1 = std::clamp(static_cast<int>(std::ceil((static_cast<float>(x + 1) + cropX) / scale)), x0 + 1, w);
+            uint32_t sum[3] = {0, 0, 0};
+            for (int sy = y0; sy < y1; ++sy) {
+                const unsigned char* row = src + (static_cast<size_t>(sy) * w + x0) * 4;
+                for (int sx = x0; sx < x1; ++sx, row += 4) {
+                    sum[0] += row[0];
+                    sum[1] += row[1];
+                    sum[2] += row[2];
+                }
+            }
+            const uint32_t n = static_cast<uint32_t>((x1 - x0) * (y1 - y0));
+            unsigned char* d = rgba->data() + (static_cast<size_t>(y) * kW + x) * 4;
+            d[0] = static_cast<unsigned char>(sum[0] / n);
+            d[1] = static_cast<unsigned char>(sum[1] / n);
+            d[2] = static_cast<unsigned char>(sum[2] / n);
+        }
+    }
+    stbi_image_free(src);
+    *width = kW;
+    *height = kH;
+    return true;
+}
+
+void SetBackgroundTexture(ImTextureID texture) {
+    g_backgroundTexture = texture;
+}
+
+const std::string& SourceFile() {
+    return g_theme.sourceFile;
+}
+
 void DrawBackdrop(ImDrawList* dl, ImVec2 size, float seconds, float scale) {
     const Palette& p = g_palette;
+    if (g_theme.hasImage && g_backgroundTexture != 0) {
+        dl->AddImage(g_backgroundTexture, ImVec2(0, 0), size);
+        dl->AddRectFilled(ImVec2(0, 0), size, Rgba(0, 0, 0, static_cast<int>(g_theme.dim * 255.0f)));
+        return;
+    }
     if (g_theme.checker) {
         const float tile = 42.0f * scale;
         const float period = tile * 2.0f;
