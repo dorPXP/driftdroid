@@ -121,10 +121,23 @@ struct PadInput {
     bool prevTab = false;
     bool nextTab = false;
     bool plus = false;
+    int touchSteps = 0;  // list rows to move because a finger dragged up or down (+ = down)
     // Presses in the first moment after start are ignored: A is usually still held from hbmenu.
     Clock::time_point armedAt{};
 };
 PadInput g_in;
+
+// Touch screen: SDL finger events become ImGui mouse events (so every button answers a tap) and a drag
+// up or down moves the highlight through a list. Sliders switch the scrolling off while dragged.
+struct TouchState {
+    bool down = false;
+    float lastY = 0.0f;
+    float carry = 0.0f;
+    bool scrolling = false;
+    float startX = 0.0f, startY = 0.0f;
+};
+TouchState g_touch;
+bool g_touchNoScroll = false;
 
 void UpdateHeld(Dir d) {
     const bool now = g_in.dpad[d] || g_in.stick[d];
@@ -151,6 +164,45 @@ void FeedInput(const SDL_Event& event) {
         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: if (down) g_in.rEdge = true; break;
         case SDL_GAMEPAD_BUTTON_START: if (down) g_in.plusEdge = true; break;
         default: break;
+        }
+    } else if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
+               event.type == SDL_EVENT_FINGER_UP) {
+        ImGuiIO& io = ImGui::GetIO();
+        const float x = event.tfinger.x * io.DisplaySize.x;
+        const float y = event.tfinger.y * io.DisplaySize.y;
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        if (event.type == SDL_EVENT_FINGER_DOWN) {
+            g_touch = TouchState{};
+            g_touch.down = true;
+            g_touch.lastY = y;
+            g_touch.startX = x;
+            g_touch.startY = y;
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, true);
+        } else if (event.type == SDL_EVENT_FINGER_MOTION) {
+            io.AddMousePosEvent(x, y);
+            if (g_touch.down && !g_touchNoScroll) {
+                const float unit = std::max(0.25f, io.DisplaySize.y / 720.0f);
+                g_touch.carry += y - g_touch.lastY;
+                if (g_touch.scrolling || std::fabs(y - g_touch.startY) > 28.0f * unit) {
+                    g_touch.scrolling = true;
+                    const float row = 78.0f * unit;
+                    while (g_touch.carry > row) {
+                        g_touch.carry -= row;
+                        --g_in.touchSteps;  // finger down = content down = highlight up
+                    }
+                    while (g_touch.carry < -row) {
+                        g_touch.carry += row;
+                        ++g_in.touchSteps;
+                    }
+                }
+            }
+            g_touch.lastY = y;
+        } else {
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, false);
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            g_touch.down = false;
         }
     } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
                (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
@@ -193,6 +245,10 @@ void ResolveInput() {
         case kLeft: --g_in.moveX; break;
         default: ++g_in.moveX; break;
         }
+    }
+    if (g_in.touchSteps != 0 && armed) {
+        g_in.moveY += g_in.touchSteps > 0 ? 1 : -1;
+        g_in.touchSteps += g_in.touchSteps > 0 ? -1 : 1;
     }
     g_in.activate = armed && g_in.aEdge;
     g_in.back = armed && g_in.bEdge;
@@ -420,12 +476,13 @@ ImTextureID ArtTexture(Art& art) {
 }
 
 // Title block shared by every screen.
-bool g_tabbed = false;  // the tab bar is showing: the page title is the tab, only its subtitle is drawn
+bool g_tabbed = false;
+float g_subtitleX = 64;  // the tab bar is showing: the page title is the tab, only its subtitle is drawn
 
 void DrawHeader(const char* title, const char* subtitle) {
     if (g_tabbed) {
         if (subtitle != nullptr && subtitle[0] != 0) {
-            Text(64, 92, 20, Pal().muted, subtitle);
+            Text(g_subtitleX, 92, 20, Pal().muted, subtitle);
         }
         return;
     }
@@ -463,6 +520,7 @@ void DrawFooter(const std::vector<Hint>& hints, const std::string& rightText) {
 // Selection helpers; defined after the launcher state below.
 int NextItem(bool enabled);
 int SelectedItem();
+void SelectItem(int index);  // a tap on an item highlights it
 
 // A large selectable button. Returns true when activated (A button or touch).
 bool Button(const char* id, const char* label, const char* sub, float x, float y, float w, float h, Tone tone,
@@ -473,6 +531,9 @@ bool Button(const char* id, const char* label, const char* sub, float x, float y
         ImGui::BeginDisabled();
     }
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    if (clicked) {
+        SelectItem(index);
+    }
     if (!enabled) {
         ImGui::EndDisabled();
     }
@@ -533,6 +594,9 @@ bool BannerButton(const char* id, Art& art, float x, float y, float w, float h, 
     const int index = NextItem(true);
     ImGui::SetCursorScreenPos(g.P(x, y));
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    if (clicked) {
+        SelectItem(index);
+    }
     const bool selected = index == SelectedItem();
     const bool pressed = clicked || (g_in.activate && selected);
     const bool held = ImGui::IsItemActive();
@@ -566,6 +630,9 @@ bool DotsButton(const char* id, float x, float y, float w, float h) {
     const int index = NextItem(true);
     ImGui::SetCursorScreenPos(g.P(x, y));
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    if (clicked) {
+        SelectItem(index);
+    }
     const bool selected = index == SelectedItem();
     const bool held = ImGui::IsItemActive();
     const ImVec2 a = ImGui::GetItemRectMin();
@@ -591,6 +658,9 @@ bool GreyButton(const char* id, const char* label, float x, float y, float w, fl
     const int index = NextItem(true);
     ImGui::SetCursorScreenPos(g.P(x, y));
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    if (clicked) {
+        SelectItem(index);
+    }
     const bool selected = index == SelectedItem();
     const bool pressed = clicked || (g_in.activate && selected);
     const bool active = selected || ImGui::IsItemActive();
@@ -690,7 +760,8 @@ struct Ui {
     bool retroResult = false;  // the result screen is showing a download, not a game import
     bool retroStopping = false;
     bool retroNetwork = false;
-    bool networkKeepsAwake = false;  // the console is kept from sleeping because of a download
+    bool networkKeepsAwake = false;
+    bool storeInstallPending = false;  // the store row was activated: download the highlighted mod  // the console is kept from sleeping because of a download
     NifmRequest retroInternet{};
 
     // Browser
@@ -724,6 +795,10 @@ int NextItem(bool enabled) {
 
 int SelectedItem() {
     return g_ui->sel;
+}
+
+void SelectItem(int index) {
+    g_ui->sel = index;
 }
 
 void Notify(Ui& ui, const std::string& text, ImU32 color = Pal().warn, int seconds = 5) {
@@ -926,6 +1001,7 @@ void DrawTabBar(Ui& ui) {
     const float top = 14, h = 54, pillW = 158, gap = 6;
     const float total = kTabCount * pillW + (kTabCount - 1) * gap;
     const float left = 1216 - 56 - total;
+    int tapped = -1;
     g.dl->AddImage(ArtTexture(g_logo), g.P(64, 18), g.P(64 + 215, 18 + 40));
     for (int i = 0; i < kTabCount; ++i) {
         const float x = left + i * (pillW + gap);
@@ -934,6 +1010,9 @@ void DrawTabBar(Ui& ui) {
         const bool on = i == current;
         if (on) {
             SwitchTheme::FillSurface(g.dl, a, b, Pal().accent, 27.0f * g.s, true, true);
+        }
+        if (ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(a, b, false) && i != current) {
+            tapped = i;
         }
         const ImU32 col = on ? SwitchTheme::TextOn(Pal().accent) : SwitchTheme::WithAlpha(Pal().text, 0.62f);
         DrawTabIcon(i, g.P(x + 34, top + h * 0.5f), 26.0f * g.s, col);
@@ -954,8 +1033,11 @@ void DrawTabBar(Ui& ui) {
     if (g_in.prevTab || g_in.nextTab) {
         const int next = (std::max(current, 0) + (g_in.nextTab ? 1 : kTabCount - 1)) % kTabCount;
         OpenTab(ui, next);
+    } else if (tapped >= 0) {
+        OpenTab(ui, tapped);
     }
-    if (g_in.plus) {
+    const bool gearTapped = ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(g.P(1216 - 44, top), g.P(1216 + 8, top + h), false);
+    if (g_in.plus || gearTapped) {
         ui.themesLoaded = false;
         Go(ui, Screen::Theme);
     }
@@ -1004,6 +1086,9 @@ bool PillButton(const char* id, const char* label, float x, float y, float w, fl
     const int index = NextItem(true);
     ImGui::SetCursorScreenPos(g.P(x, y));
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
+    if (clicked) {
+        SelectItem(index);
+    }
     const bool selected = index == SelectedItem();
     const bool pressed = clicked || (g_in.activate && selected);
     const bool active = selected || ImGui::IsItemActive();
@@ -1061,6 +1146,9 @@ CardResult GameCard(const char* id, Art& art, float x, float y, float w, float h
         const int index = NextItem(true);
         ImGui::SetCursorScreenPos(g.P(x + w - 24 - 62, py));
         const bool clicked = ImGui::InvisibleButton("##more", g.Sz(62, 62));
+        if (clicked) {
+            SelectItem(index);
+        }
         const bool selected = index == SelectedItem();
         const bool active = selected || ImGui::IsItemActive();
         const ImVec2 a = ImGui::GetItemRectMin();
@@ -1250,6 +1338,9 @@ bool ListRow(const char* id, float width, float height, ImU32 stripe, const char
              const char* rightTop, const char* rightBottom, bool /*unused*/) {
     const int index = NextItem(true);
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(width, height));
+    if (clicked) {
+        SelectItem(index);
+    }
     const bool selected = index == g_ui->sel;
     if (selected && g_ui->selMoved) {
         ImGui::SetScrollHereY(0.5f);
@@ -3029,35 +3120,193 @@ std::string FreshThemeName() {
     return "My theme";
 }
 
-enum EditRow { kRowLook, kRowBackground, kRowTopH, kRowTopS, kRowTopV, kRowBotH, kRowBotS, kRowBotV, kRowAccH, kRowAccS,
-               kRowAccV, kRowPanel, kRowCorners, kRowSave, kRowReset, kEditRows };
+enum EditRow { kRowLook, kRowBackground, kRowTop, kRowBottom, kRowAccent, kRowPanel, kRowCorners, kRowSave, kRowReset, kEditRows };
+
+// --- The colour picker: a saturation/brightness square, a hue bar and a palette. D-pad moves in the
+// square, L and R turn the hue, X and Y step through the palette; a finger drags on the square and
+// the bar and taps a palette chip.
+int g_pickTarget = -1;  // 0 top, 1 bottom, 2 accent; -1 = the picker is closed
+float g_pickBefore[3] = {};
+int g_paletteIndex = -1;
+
+constexpr uint32_t kPalette[] = {
+    0xFF3B30, 0xFF9500, 0xFFCC00, 0x34C759, 0x00C7BE, 0x32ADE6, 0x007AFF, 0x5856D6, 0xAF52DE, 0xFF2D55, 0xA2845E, 0x8E8E93,
+    0xFFFFFF, 0xD1D1D6, 0x48484A, 0x1C1C1E, 0xFFB3BA, 0xFFDFBA, 0xFFFFBA, 0xBAFFC9, 0xBAE1FF, 0xD5AAFF, 0x7FF0E2, 0x0B1226,
+};
+constexpr int kPaletteCount = static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]));
+
+void SetColourFromRgb(int which, uint32_t rgb) {
+    ImGui::ColorConvertRGBtoHSV(static_cast<float>((rgb >> 16) & 255) / 255.0f, static_cast<float>((rgb >> 8) & 255) / 255.0f,
+                                static_cast<float>(rgb & 255) / 255.0f, g_edit.h[which], g_edit.sat[which], g_edit.val[which]);
+}
+
+ImU32 RgbU32(uint32_t rgb) {
+    return IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255);
+}
+
+std::string HexOf(uint32_t rgb) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "#%06X", rgb & 0xFFFFFF);
+    return buffer;
+}
+
+void DrawPicker(Ui& ui) {
+    const int w = g_pickTarget;
+    static const char* names[] = {"Top colour", "Bottom colour", "Accent colour"};
+    DrawHeader(names[w], "Drag on the square and the bar, or use the D-pad and the shoulder buttons.");
+    DetailPanel(180, 128, 920, 500);
+
+    const ImVec2 sv0 = g.P(220, 168), sv1 = g.P(220 + 400, 168 + 400);
+    const ImVec2 hb0 = g.P(650, 168), hb1 = g.P(650 + 46, 168 + 400);
+    float& hue = g_edit.h[w];
+    float& sat = g_edit.sat[w];
+    float& val = g_edit.val[w];
+    bool changed = false;
+
+    // Touch and mouse: dragging inside the square or the bar.
+    static int dragging = 0;  // 1 square, 2 bar
+    g_touchNoScroll = true;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    if (ImGui::IsMouseClicked(0)) {
+        if (mouse.x >= sv0.x && mouse.x <= sv1.x && mouse.y >= sv0.y && mouse.y <= sv1.y) {
+            dragging = 1;
+        } else if (mouse.x >= hb0.x - 12 * g.s && mouse.x <= hb1.x + 12 * g.s && mouse.y >= hb0.y && mouse.y <= hb1.y) {
+            dragging = 2;
+        } else {
+            dragging = 0;
+        }
+    }
+    if (!ImGui::IsMouseDown(0)) {
+        dragging = 0;
+    }
+    if (dragging == 1) {
+        sat = std::clamp((mouse.x - sv0.x) / (sv1.x - sv0.x), 0.0f, 1.0f);
+        val = 1.0f - std::clamp((mouse.y - sv0.y) / (sv1.y - sv0.y), 0.0f, 1.0f);
+        g_paletteIndex = -1;
+        changed = true;
+    } else if (dragging == 2) {
+        hue = std::clamp((mouse.y - hb0.y) / (hb1.y - hb0.y), 0.0f, 0.999f);
+        g_paletteIndex = -1;
+        changed = true;
+    }
+    // Controller.
+    if (g_in.moveX != 0) {
+        sat = std::clamp(sat + 0.03f * static_cast<float>(g_in.moveX), 0.0f, 1.0f);
+        changed = true;
+    }
+    if (g_in.moveY != 0) {
+        val = std::clamp(val - 0.03f * static_cast<float>(g_in.moveY), 0.0f, 1.0f);
+        changed = true;
+    }
+    if (g_in.nextTab || g_in.prevTab) {
+        hue = std::fmod(hue + (g_in.nextTab ? 0.02f : -0.02f) + 1.0f, 1.0f);
+        changed = true;
+    }
+    if (g_in.x || g_in.y) {
+        g_paletteIndex = (g_paletteIndex + (g_in.x ? 1 : kPaletteCount - 1) + (g_paletteIndex < 0 ? 0 : 0)) % kPaletteCount;
+        SetColourFromRgb(w, kPalette[g_paletteIndex]);
+        changed = true;
+    }
+
+    // The square: white to the pure hue across, then clear to black going down.
+    const uint32_t pure = HsvToRgb(hue, 1.0f, 1.0f);
+    g.dl->AddRectFilledMultiColor(sv0, sv1, IM_COL32_WHITE, RgbU32(pure), RgbU32(pure), IM_COL32_WHITE);
+    g.dl->AddRectFilledMultiColor(sv0, sv1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0), IM_COL32_BLACK, IM_COL32_BLACK);
+    g.dl->AddRect(sv0, sv1, IM_COL32(255, 255, 255, 120), 4.0f * g.s, 0, 2.0f * g.s);
+    const ImVec2 knob(sv0.x + (sv1.x - sv0.x) * sat, sv0.y + (sv1.y - sv0.y) * (1.0f - val));
+    g.dl->AddCircle(knob, 11.0f * g.s, IM_COL32_BLACK, 0, 4.0f * g.s);
+    g.dl->AddCircle(knob, 11.0f * g.s, IM_COL32_WHITE, 0, 2.5f * g.s);
+    // The hue bar.
+    for (int i = 0; i < 6; ++i) {
+        const float y0 = hb0.y + (hb1.y - hb0.y) * static_cast<float>(i) / 6.0f;
+        const float y1 = hb0.y + (hb1.y - hb0.y) * static_cast<float>(i + 1) / 6.0f;
+        g.dl->AddRectFilledMultiColor(ImVec2(hb0.x, y0), ImVec2(hb1.x, y1), RgbU32(HsvToRgb(static_cast<float>(i) / 6.0f, 1, 1)),
+                                      RgbU32(HsvToRgb(static_cast<float>(i) / 6.0f, 1, 1)),
+                                      RgbU32(HsvToRgb(static_cast<float>(i + 1) / 6.0f, 1, 1)),
+                                      RgbU32(HsvToRgb(static_cast<float>(i + 1) / 6.0f, 1, 1)));
+    }
+    g.dl->AddRect(hb0, hb1, IM_COL32(255, 255, 255, 120), 4.0f * g.s, 0, 2.0f * g.s);
+    const float hy = hb0.y + (hb1.y - hb0.y) * hue;
+    g.dl->AddRectFilled(ImVec2(hb0.x - 8 * g.s, hy - 5 * g.s), ImVec2(hb1.x + 8 * g.s, hy + 5 * g.s), IM_COL32_WHITE, 3.0f * g.s);
+    g.dl->AddRect(ImVec2(hb0.x - 8 * g.s, hy - 5 * g.s), ImVec2(hb1.x + 8 * g.s, hy + 5 * g.s), IM_COL32_BLACK, 3.0f * g.s, 0, 1.5f * g.s);
+
+    // The result and the palette.
+    const uint32_t now = HsvToRgb(hue, sat, val);
+    g.dl->AddRectFilled(g.P(730, 168), g.P(1060, 258), RgbU32(now), 16.0f * g.s);
+    g.dl->AddRect(g.P(730, 168), g.P(1060, 258), IM_COL32(255, 255, 255, 200), 16.0f * g.s, 0, 2.0f * g.s);
+    Text(730, 272, 38, Pal().text, HexOf(now).c_str());
+    Text(730, 322, 20, Pal().muted, Fmt("R %d   G %d   B %d", static_cast<int>((now >> 16) & 255), static_cast<int>((now >> 8) & 255),
+                                       static_cast<int>(now & 255)).c_str());
+    for (int i = 0; i < kPaletteCount; ++i) {
+        const int col = i % 8, row = i / 8;
+        const ImVec2 a = g.P(730 + col * 42, 372 + row * 44), b = g.P(730 + col * 42 + 36, 372 + row * 44 + 36);
+        g.dl->AddRectFilled(a, b, RgbU32(kPalette[i]), 8.0f * g.s);
+        if (i == g_paletteIndex) {
+            g.dl->AddRect(a, b, IM_COL32_WHITE, 8.0f * g.s, 0, 3.0f * g.s);
+        }
+        if (ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(a, b, false)) {
+            g_paletteIndex = i;
+            SetColourFromRgb(w, kPalette[i]);
+            changed = true;
+        }
+    }
+    if (changed) {
+        ApplyEdit();
+        g_backgroundDirty = true;
+    }
+    // Touch buttons.
+    bool tapDone = false, tapCancel = false;
+    {
+        const ImVec2 d0 = g.P(930, 566), d1 = g.P(1070, 612), c0 = g.P(780, 566), c1 = g.P(910, 612);
+        SwitchTheme::FillSurface(g.dl, d0, d1, Pal().accent, 23.0f * g.s, true, false);
+        Text(930 + 70 - TextWidth(24, i18n::Tr("Done")) / g.s * 0.5f, 576, 24, SwitchTheme::TextOn(Pal().accent), "Done");
+        SwitchTheme::FillSurface(g.dl, c0, c1, Pal().panelHi, 23.0f * g.s, false, false);
+        Text(780 + 65 - TextWidth(24, i18n::Tr("Cancel")) / g.s * 0.5f, 576, 24, Pal().text, "Cancel");
+        tapDone = ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(d0, d1, false);
+        tapCancel = ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(c0, c1, false);
+    }
+    if (g_in.activate || tapDone) {
+        g_pickTarget = -1;
+    } else if (g_in.back || tapCancel) {
+        g_edit.h[w] = g_pickBefore[0];
+        g_edit.sat[w] = g_pickBefore[1];
+        g_edit.val[w] = g_pickBefore[2];
+        ApplyEdit();
+        g_pickTarget = -1;
+    }
+    DrawFooter({{'A', "Done"}, {'B', "Cancel"}, {'X', "Next colour"}}, "");
+}
 
 void DrawThemeEdit(Ui& ui) {
     if (!g_editActive) {
         BeginEdit();
+        g_pickTarget = -1;
+    }
+    g_touchNoScroll = false;
+    if (g_pickTarget >= 0) {
+        DrawPicker(ui);
+        return;
     }
     using SwitchTheme::Look;
     SwitchTheme::Theme& t = g_edit.theme;
-    DrawHeader("Make your own", "Left and right change a value. Everything updates as you go.");
+    DrawHeader("Make your own", "Left and right change a value, A opens a colour. Everything updates as you go.");
     if (ui.focusPending) {
         ui.sel = 0;
         ui.focusPending = false;
     }
     const int sel = std::clamp(ui.sel, 0, kEditRows - 1);
-    constexpr int kVisible = 8;
-    const int first = std::clamp(sel - kVisible / 2, 0, kEditRows - kVisible);
-    for (int i = 0; i < first; ++i) {
-        NextItem(true);
-    }
     const auto step = [](float v, float d, float lo, float hi) { return std::clamp(v + d, lo, hi); };
     const int dx = g_in.moveX;
     bool changed = false;
-    float y = 130;
-    for (int row = first; row < std::min<int>(kEditRows, first + kVisible); ++row) {
+    float y = 128;
+    for (int row = 0; row < kEditRows; ++row) {
         const int index = NextItem(true);
         ImGui::PushID(row);
         ImGui::SetCursorScreenPos(g.P(160, y));
-        const bool clicked = ImGui::InvisibleButton("##row", g.Sz(960, 56));
+        const bool clicked = ImGui::InvisibleButton("##row", g.Sz(960, 50));
+        if (clicked) {
+            SelectItem(index);
+        }
         const bool selected = index == SelectedItem();
         const bool active = selected || ImGui::IsItemActive();
         const ImVec2 a = ImGui::GetItemRectMin();
@@ -3070,17 +3319,17 @@ void DrawThemeEdit(Ui& ui) {
         const char* label = "";
         std::string value;
         float fraction = -1.0f;
+        float* sliderValue = nullptr;
+        float sliderLo = 0, sliderHi = 1;
         uint32_t swatch = 0;
-        bool swatchOn = false;
-        const int colour = row >= kRowTopH && row <= kRowAccV ? (row - kRowTopH) / 3 : -1;
-        const int comp = colour >= 0 ? (row - kRowTopH) % 3 : -1;
+        const int colour = row >= kRowTop && row <= kRowAccent ? row - kRowTop : -1;
         switch (row) {
         case kRowLook: {
             label = "Look";
             static const char* names[] = {"Flat", "Glass", "Aero", "Skeuomorphic"};
             value = i18n::Tr(names[static_cast<int>(t.look)]);
-            if (dx != 0 && selected) {
-                t.look = static_cast<Look>((static_cast<int>(t.look) + dx + 4) % 4);
+            if ((dx != 0 && selected) || clicked) {
+                t.look = static_cast<Look>((static_cast<int>(t.look) + (dx != 0 ? dx : 1) + 4) % 4);
                 changed = true;
             }
             break;
@@ -3088,14 +3337,16 @@ void DrawThemeEdit(Ui& ui) {
         case kRowBackground:
             label = "Background";
             value = t.hasImage ? i18n::Tr("Picture") : i18n::Tr(t.checker ? "Checkerboard" : "Gradient");
-            if ((dx != 0 || (clicked && selected)) && selected && !t.hasImage) {
+            if (((dx != 0 && selected) || clicked) && !t.hasImage) {
                 t.checker = !t.checker;
                 changed = true;
             }
             break;
         case kRowPanel:
             label = "Panel opacity";
-            fraction = (t.panelAlpha - 0.12f) / (0.85f - 0.12f);
+            sliderValue = &t.panelAlpha;
+            sliderLo = 0.12f;
+            sliderHi = 0.85f;
             value = Fmt("%d%%", static_cast<int>(std::lround(t.panelAlpha * 100)));
             if (dx != 0 && selected) {
                 t.panelAlpha = step(t.panelAlpha, 0.03f * static_cast<float>(dx), 0.12f, 0.85f);
@@ -3104,7 +3355,9 @@ void DrawThemeEdit(Ui& ui) {
             break;
         case kRowCorners:
             label = "Rounded corners";
-            fraction = (t.cornerScale - 0.5f) / (1.8f - 0.5f);
+            sliderValue = &t.cornerScale;
+            sliderLo = 0.5f;
+            sliderHi = 1.8f;
             value = Fmt("%d%%", static_cast<int>(std::lround(t.cornerScale * 100)));
             if (dx != 0 && selected) {
                 t.cornerScale = step(t.cornerScale, 0.1f * static_cast<float>(dx), 0.5f, 1.8f);
@@ -3120,40 +3373,46 @@ void DrawThemeEdit(Ui& ui) {
             value = "A";
             break;
         default: {
-            static const char* labels[] = {"Top colour: hue", "Top colour: saturation", "Top colour: brightness",
-                                           "Bottom colour: hue", "Bottom colour: saturation", "Bottom colour: brightness",
-                                           "Accent colour: hue", "Accent colour: saturation", "Accent colour: brightness"};
-            label = labels[row - kRowTopH];
-            float* v = comp == 0 ? &g_edit.h[colour] : comp == 1 ? &g_edit.sat[colour] : &g_edit.val[colour];
-            fraction = *v;
-            value = Fmt("%d%%", static_cast<int>(std::lround(*v * 100)));
+            static const char* labels[] = {"Top colour", "Bottom colour", "Accent colour"};
+            label = labels[colour];
             swatch = HsvToRgb(g_edit.h[colour], g_edit.sat[colour], g_edit.val[colour]);
-            swatchOn = true;
-            if (dx != 0 && selected) {
-                *v = comp == 0 ? std::fmod(*v + 0.02f * static_cast<float>(dx) + 1.0f, 1.0f) : step(*v, 0.04f * static_cast<float>(dx), 0.0f, 1.0f);
-                changed = true;
-            }
+            value = HexOf(swatch);
             break;
         }
         }
-        Text(184, y + 14, 25, Pal().text, Fit(25, i18n::Tr(label), 380, false).c_str());
-        if (fraction >= 0.0f) {
-            const ImVec2 ta = g.P(560, y + 24), tb = g.P(900, y + 32);
+        Text(184, y + 11, 25, Pal().text, Fit(25, i18n::Tr(label), 380, false).c_str());
+        if (sliderValue != nullptr) {
+            fraction = (*sliderValue - sliderLo) / (sliderHi - sliderLo);
+            const ImVec2 ta = g.P(520, y + 20), tb = g.P(900, y + 28);
+            // A finger on the bar sets the value.
+            if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+                g_touchNoScroll = true;
+                const float f = std::clamp((ImGui::GetIO().MousePos.x - ta.x) / (tb.x - ta.x), 0.0f, 1.0f);
+                *sliderValue = sliderLo + f * (sliderHi - sliderLo);
+                fraction = f;
+                changed = true;
+            }
             g.dl->AddRectFilled(ta, tb, SwitchTheme::WithAlpha(Pal().text, 0.22f), 4.0f * g.s);
             g.dl->AddRectFilled(ta, ImVec2(ta.x + (tb.x - ta.x) * std::clamp(fraction, 0.0f, 1.0f), tb.y), Pal().accent, 4.0f * g.s);
-            g.dl->AddCircleFilled(ImVec2(ta.x + (tb.x - ta.x) * std::clamp(fraction, 0.0f, 1.0f), (ta.y + tb.y) * 0.5f), 9.0f * g.s,
+            g.dl->AddCircleFilled(ImVec2(ta.x + (tb.x - ta.x) * std::clamp(fraction, 0.0f, 1.0f), (ta.y + tb.y) * 0.5f), 10.0f * g.s,
                                   Pal().text);
-            TextRight(1010, y + 14, 23, Pal().muted, value.c_str());
+            TextRight(1090, y + 11, 23, Pal().muted, value.c_str());
+        } else if (colour >= 0) {
+            TextRight(980, y + 11, 25, Pal().muted, value.c_str());
+            g.dl->AddRectFilled(g.P(1002, y + 8), g.P(1094, y + 42), RgbU32(swatch), 10.0f * g.s);
+            g.dl->AddRect(g.P(1002, y + 8), g.P(1094, y + 42), IM_COL32(255, 255, 255, 200), 10.0f * g.s, 0, 2.0f * g.s);
         } else {
-            TextRight(1010, y + 14, 25, Pal().muted, value.c_str());
-        }
-        if (swatchOn) {
-            g.dl->AddCircleFilled(g.P(1068, y + 28), 14.0f * g.s,
-                                  IM_COL32((swatch >> 16) & 255, (swatch >> 8) & 255, swatch & 255, 255));
-            g.dl->AddCircle(g.P(1068, y + 28), 14.0f * g.s, IM_COL32(255, 255, 255, 200), 0, 2.0f * g.s);
+            TextRight(1090, y + 11, 25, Pal().muted, value.c_str());
         }
         if (clicked || (g_in.activate && selected)) {
-            if (row == kRowSave) {
+            if (colour >= 0) {
+                g_pickTarget = colour;
+                g_pickBefore[0] = g_edit.h[colour];
+                g_pickBefore[1] = g_edit.sat[colour];
+                g_pickBefore[2] = g_edit.val[colour];
+                g_paletteIndex = -1;
+                ui.focusPending = false;
+            } else if (row == kRowSave) {
                 t.name = FreshThemeName();
                 std::error_code ec;
                 fs::create_directories(kThemeFolder, ec);
@@ -3178,11 +3437,9 @@ void DrawThemeEdit(Ui& ui) {
             }
         }
         ImGui::PopID();
-        y += 62;
+        y += 56;
     }
-    for (int i = first + kVisible; i < kEditRows; ++i) {
-        NextItem(true);
-    }
+    (void)sel;
     if (changed) {
         ApplyEdit();
         g_backgroundDirty = true;
@@ -3196,6 +3453,602 @@ void DrawThemeEdit(Ui& ui) {
     }
     DrawMessage(ui);
     DrawFooter({{'A', "Select"}, {'B', "Done"}}, "");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mods: the store (GameBanana)
+// ---------------------------------------------------------------------------------------------
+
+struct StoreMod {
+    int id = 0;
+    std::string name;
+    std::string author;
+    std::string category;
+    int likes = 0;
+    int views = 0;
+};
+
+struct StoreFile {
+    std::string name;
+    long long size = 0;
+    std::string url;
+};
+
+struct StoreCategory {
+    int id;  // 0 = all
+    const char* label;
+};
+constexpr StoreCategory kStoreCategories[] = {{0, "All"}, {10080, "Skins"}, {799, "Tracks"}, {2083, "UI"}, {4152, "Other"}};
+constexpr int kStoreCategoryCount = 5;
+constexpr int kStoreGameId = 5896;  // Mario Kart Wii on GameBanana
+
+struct Store {
+    std::mutex mutex;
+    std::atomic<int> listState{0};
+    std::thread listThread;
+    std::vector<StoreMod> mods;
+    int total = 0;
+    int page = 0;
+    bool complete = false;
+    std::string listError;
+    int category = 0;
+    // The highlighted mod's page.
+    std::atomic<int> detailState{0};
+    std::thread detailThread;
+    int detailId = -1;        // the mod the details belong to
+    int detailWanted = -1;    // the mod the highlight is on
+    Clock::time_point wantedSince{};
+    std::string detailText;
+    std::vector<StoreFile> files;
+    int downloads = 0;
+    std::string version;
+    std::string detailError;
+    // A download.
+    std::atomic<int> dlState{0};  // 0 idle, 1 running, 2 finished, 3 failed
+    std::thread dlThread;
+    SwitchNet::Progress progress;
+    std::string dlName;
+    std::string dlError;
+};
+Store g_store;
+int g_modsPage = 0;  // 0 installed mods, 1 the store
+
+std::string StripHtml(const std::string& html) {
+    std::string out;
+    bool inTag = false;
+    for (size_t i = 0; i < html.size(); ++i) {
+        const char c = html[i];
+        if (c == '<') {
+            inTag = true;
+            const std::string tag = Lower(html.substr(i + 1, 3));
+            if (tag.compare(0, 2, "br") == 0 || tag.compare(0, 1, "p") == 0 || tag.compare(0, 2, "li") == 0 ||
+                tag.compare(0, 2, "h1") == 0 || tag.compare(0, 2, "h2") == 0 || tag.compare(0, 2, "h3") == 0) {
+                out += ' ';
+            }
+            continue;
+        }
+        if (c == '>') {
+            inTag = false;
+            continue;
+        }
+        if (inTag) {
+            continue;
+        }
+        if (c == '&') {
+            const size_t semi = html.find(';', i);
+            if (semi != std::string::npos && semi - i <= 8) {
+                const std::string ent = html.substr(i + 1, semi - i - 1);
+                if (ent == "amp") out += '&';
+                else if (ent == "lt") out += '<';
+                else if (ent == "gt") out += '>';
+                else if (ent == "quot") out += '"';
+                else if (ent == "apos" || ent == "#39") out += '\'';
+                else if (ent == "nbsp") out += ' ';
+                else out += ' ';
+                i = semi;
+                continue;
+            }
+        }
+        out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    }
+    std::string squeezed;
+    bool lastSpace = true;
+    for (char c : out) {
+        if (c == ' ') {
+            if (!lastSpace) {
+                squeezed += ' ';
+            }
+            lastSpace = true;
+        } else {
+            squeezed += c;
+            lastSpace = false;
+        }
+    }
+    while (!squeezed.empty() && squeezed.back() == ' ') {
+        squeezed.pop_back();
+    }
+    return squeezed;
+}
+
+std::string SafeFileName(const std::string& name, int id) {
+    std::string out;
+    for (char c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '-' || c == '_' || c == '.') {
+            out += c;
+        }
+        if (out.size() >= 48) {
+            break;
+        }
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) {
+        out.pop_back();
+    }
+    return (out.empty() ? std::string("mod") : out) + " [" + std::to_string(id) + "]";
+}
+
+void StoreListWorker(int category, int page, bool append) {
+    std::string path = "/apiv12/Mod/Index?_aFilters%5BGeneric_Game%5D=" + std::to_string(kStoreGameId);
+    if (kStoreCategories[category].id != 0) {
+        path += "&_aFilters%5BGeneric_Category%5D=" + std::to_string(kStoreCategories[category].id);
+    }
+    path += "&_nPage=" + std::to_string(page) + "&_nPerpage=20";
+    SwitchNet::Response res;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        res = SwitchNet::HttpsGet("gamebanana.com", path, RuntimeConfigFile::ApplicationDataDirectory() / "cacert.pem", 3'000'000);
+        if (res.error != "no network" && res.error != "could not connect") {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    }
+    std::string error = res.error;
+    if (error.empty() && !res.Ok()) {
+        error = "server answered " + std::to_string(res.status);
+    }
+    SwitchNet::Json root;
+    std::vector<StoreMod> mods;
+    int total = 0;
+    bool complete = true;
+    if (error.empty() && !SwitchNet::ParseJson(res.body, &root)) {
+        error = "unreadable answer";
+    }
+    if (error.empty()) {
+        if (const SwitchNet::Json* records = root.Get("_aRecords")) {
+            for (const SwitchNet::Json& r : records->array) {
+                const std::string model = r.Str("_sModelName");
+                if (!model.empty() && Lower(model) != "mod") {
+                    continue;
+                }
+                StoreMod m;
+                m.id = static_cast<int>(r.Num("_idRow"));
+                m.name = r.Str("_sName", "Untitled");
+                if (const SwitchNet::Json* sub = r.Get("_aSubmitter")) {
+                    m.author = sub->Str("_sName");
+                }
+                const SwitchNet::Json* cat = r.Get("_aRootCategory");
+                if (cat == nullptr) {
+                    cat = r.Get("_aCategory");
+                }
+                if (cat != nullptr) {
+                    m.category = cat->Str("_sName");
+                }
+                m.likes = static_cast<int>(r.Num("_nLikeCount"));
+                m.views = static_cast<int>(r.Num("_nViewCount"));
+                if (m.id > 0) {
+                    mods.push_back(std::move(m));
+                }
+            }
+        }
+        if (const SwitchNet::Json* meta = root.Get("_aMetadata")) {
+            total = static_cast<int>(meta->Num("_nRecordCount", static_cast<double>(mods.size())));
+            complete = meta->Bool("_bIsComplete", mods.empty());
+        }
+        if (mods.empty()) {
+            complete = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        if (g_store.category != category) {
+            // The category changed while this was loading: drop the result.
+        } else if (error.empty()) {
+            if (!append) {
+                g_store.mods.clear();
+            }
+            for (StoreMod& m : mods) {
+                g_store.mods.push_back(std::move(m));
+            }
+            g_store.total = total;
+            g_store.page = page;
+            g_store.complete = complete;
+            g_store.listError.clear();
+        } else {
+            g_store.listError = error;
+        }
+    }
+    g_store.listState.store(static_cast<int>(error.empty() ? Fetch::Ready : Fetch::Failed), std::memory_order_release);
+}
+
+void StoreDetailWorker(int id) {
+    const SwitchNet::Response res = SwitchNet::HttpsGet("gamebanana.com", "/apiv12/Mod/" + std::to_string(id) + "/ProfilePage",
+                                                        RuntimeConfigFile::ApplicationDataDirectory() / "cacert.pem", 3'000'000);
+    std::string error = res.error;
+    if (error.empty() && !res.Ok()) {
+        error = "server answered " + std::to_string(res.status);
+    }
+    SwitchNet::Json root;
+    if (error.empty() && !SwitchNet::ParseJson(res.body, &root)) {
+        error = "unreadable answer";
+    }
+    std::vector<StoreFile> files;
+    std::string text, version;
+    int downloads = 0;
+    if (error.empty()) {
+        text = StripHtml(root.Str("_sText"));
+        version = root.Str("_sVersion");
+        downloads = static_cast<int>(root.Num("_nDownloadCount"));
+        if (const SwitchNet::Json* list = root.Get("_aFiles")) {
+            for (const SwitchNet::Json& f : list->array) {
+                StoreFile sf;
+                sf.url = f.Str("_sDownloadUrl");
+                sf.name = f.Str("_sFile", "file");
+                sf.size = static_cast<long long>(f.Num("_nFilesize"));
+                if (!sf.url.empty()) {
+                    files.push_back(std::move(sf));
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        g_store.detailId = id;
+        g_store.detailText = std::move(text);
+        g_store.files = std::move(files);
+        g_store.downloads = downloads;
+        g_store.version = std::move(version);
+        g_store.detailError = error;
+    }
+    g_store.detailState.store(static_cast<int>(error.empty() ? Fetch::Ready : Fetch::Failed), std::memory_order_release);
+}
+
+void StoreDownloadWorker(std::string url, std::string name, std::string dest) {
+    const std::string error = SwitchNet::HttpsDownload(url, dest, RuntimeConfigFile::ApplicationDataDirectory() / "cacert.pem",
+                                                       &g_store.progress);
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        g_store.dlName = name;
+        g_store.dlError = error;
+    }
+    g_store.dlState.store(error.empty() ? 2 : 3, std::memory_order_release);
+}
+
+void ReapStoreWorkers() {
+    if (static_cast<Fetch>(g_store.listState.load()) != Fetch::Loading && g_store.listThread.joinable()) {
+        g_store.listThread.join();
+    }
+    if (static_cast<Fetch>(g_store.detailState.load()) != Fetch::Loading && g_store.detailThread.joinable()) {
+        g_store.detailThread.join();
+    }
+    const int dl = g_store.dlState.load();
+    if (dl != 1 && g_store.dlThread.joinable()) {
+        g_store.dlThread.join();
+    }
+}
+
+void StopStoreWorkers() {
+    g_store.progress.cancel.store(true);
+    for (std::thread* t : {&g_store.listThread, &g_store.detailThread, &g_store.dlThread}) {
+        if (t->joinable()) {
+            t->join();
+        }
+    }
+}
+
+void StoreLoad(Ui& ui, int page, bool append) {
+    ReapStoreWorkers();
+    if (static_cast<Fetch>(g_store.listState.load()) == Fetch::Loading) {
+        return;
+    }
+    OpenRetroNetwork(ui, false);
+    g_store.listState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
+    int category;
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        category = g_store.category;
+    }
+    g_store.listThread = std::thread(StoreListWorker, category, page, append);
+}
+
+void StoreSetCategory(Ui& ui, int category) {
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        g_store.category = category;
+        g_store.mods.clear();
+        g_store.page = 0;
+        g_store.complete = false;
+        g_store.detailId = -1;
+        g_store.detailWanted = -1;
+    }
+    ReapStoreWorkers();
+    g_store.listState.store(static_cast<int>(Fetch::Idle));
+    ui.sel = 0;
+    StoreLoad(ui, 1, false);
+}
+
+std::string FormatSize(long long bytes) {
+    char buffer[32];
+    if (bytes >= 1024LL * 1024 * 1024) {
+        std::snprintf(buffer, sizeof(buffer), "%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024 * 1024) {
+        std::snprintf(buffer, sizeof(buffer), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%lld KB", bytes / 1024);
+    }
+    return buffer;
+}
+
+// Word-wraps [text] into at most [maxLines] lines no wider than [width] reference units.
+std::vector<std::string> WrapText(const std::string& text, float px, float width, size_t maxLines) {
+    std::vector<std::string> lines;
+    std::string line;
+    size_t i = 0;
+    while (i < text.size() && lines.size() < maxLines) {
+        size_t end = text.find(' ', i);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string word = text.substr(i, end - i);
+        const std::string trial = line.empty() ? word : line + " " + word;
+        if (!line.empty() && TextWidth(px, trial.c_str()) / g.s > width) {
+            lines.push_back(line);
+            line = word;
+        } else {
+            line = trial;
+        }
+        i = end + 1;
+    }
+    if (!line.empty() && lines.size() < maxLines) {
+        lines.push_back(line);
+    } else if (!line.empty() && !lines.empty()) {
+        lines.back() += "...";
+    }
+    return lines;
+}
+
+// The two pages of the Mods tab: what is installed, and the store.
+void DrawModsSegments(Ui& ui) {
+    const char* names[2] = {"Installed", "Get more"};
+    float x = 64;
+    for (int i = 0; i < 2; ++i) {
+        const float w = 150;
+        const ImVec2 a = g.P(x, 84), b = g.P(x + w, 114);
+        const bool on = i == g_modsPage;
+        if (on) {
+            SwitchTheme::FillSurface(g.dl, a, b, Pal().accent, 15.0f * g.s, true, false);
+        }
+        const ImU32 col = on ? SwitchTheme::TextOn(Pal().accent) : SwitchTheme::WithAlpha(Pal().text, 0.7f);
+        const std::string label = Fit(20, i18n::Tr(names[i]), w - 20, false);
+        TextCentered(x + w * 0.5f, 88, 20, col, label.c_str());
+        if (ImGui::IsMouseClicked(0) && ImGui::IsMouseHoveringRect(a, b, false) && i != g_modsPage) {
+            g_modsPage = i;
+            ui.sel = 0;
+            ui.focusPending = true;
+            ui.modsLoaded = false;
+            if (i == 1 && g_store.mods.empty()) {
+                StoreLoad(ui, 1, false);
+            }
+        }
+        x += w + 8;
+    }
+}
+
+void DrawStore(Ui& ui) {
+    ReapStoreWorkers();
+    // A download in progress takes over the page.
+    const int dl = g_store.dlState.load();
+    if (dl == 1) {
+        DetailPanel(240, 220, 800, 220);
+        std::string name;
+        {
+            std::lock_guard<std::mutex> lock(g_store.mutex);
+            name = g_store.dlName;
+        }
+        TextCentered(640, 246, 28, Pal().text, Fit(28, name, 740, false).c_str());
+        const uint64_t done = g_store.progress.done.load(), total = g_store.progress.total.load();
+        DrawProgressBar(300, 320, 680, 22, total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0);
+        TextCentered(640, 362, 22, Pal().muted,
+                     (FormatSize(static_cast<long long>(done)) + (total > 0 ? " / " + FormatSize(static_cast<long long>(total)) : "")).c_str());
+        if (g_in.back) {
+            g_store.progress.cancel.store(true);
+        }
+        DrawFooter({{'B', "Cancel"}}, "");
+        return;
+    }
+    if (dl == 2 || dl == 3) {
+        std::string name, error;
+        {
+            std::lock_guard<std::mutex> lock(g_store.mutex);
+            name = g_store.dlName;
+            error = g_store.dlError;
+        }
+        g_store.dlState.store(0);
+        ReapStoreWorkers();
+        if (dl == 2) {
+            // Back to the installed list, which unpacks the new .zip by itself.
+            g_modsPage = 0;
+            ui.modsLoaded = false;
+            ui.focusPending = true;
+            Notify(ui, Fmt("Downloaded %s. Unpacking it now.", name.c_str()), Pal().good, 6);
+            return;
+        }
+        if (error != "cancelled") {
+            Notify(ui, Fmt("Could not download %s.", name.c_str()) + " " + error, Pal().warn, 8);
+        }
+    }
+
+    const Fetch state = static_cast<Fetch>(g_store.listState.load());
+    std::vector<StoreMod> mods;
+    std::string error;
+    int total = 0, category = 0;
+    bool complete = false;
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        mods = g_store.mods;
+        error = g_store.listError;
+        total = g_store.total;
+        category = g_store.category;
+        complete = g_store.complete;
+    }
+    if (g_in.y) {
+        StoreSetCategory(ui, (category + 1) % kStoreCategoryCount);
+        return;
+    }
+    if (g_in.x && state != Fetch::Loading) {
+        StoreSetCategory(ui, category);
+        return;
+    }
+    Text(420, 88, 20, Pal().muted,
+         (std::string(i18n::Tr(kStoreCategories[category].label)) + (total > 0 ? "  -  " + Fmt("%d mods", total) : "")).c_str());
+    if (mods.empty()) {
+        if (state == Fetch::Loading || state == Fetch::Idle) {
+            DrawStatusBlock("Loading mods...", false);
+        } else {
+            DrawStatusBlock(error == "no network" || error == "could not connect" ? "No internet connection. Check the Switch's Wi-Fi."
+                                                                                  : "Could not load the mods. Try again with X.",
+                            true);
+        }
+        if (g_in.back) {
+            Go(ui, Screen::Home);
+        }
+        DrawFooter({{'X', "Refresh"}, {'Y', "Category"}, {'B', "Back"}}, "");
+        return;
+    }
+    if (ui.focusPending) {
+        ui.sel = 0;
+        ui.focusPending = false;
+    }
+    const int count = static_cast<int>(mods.size());
+    const int sel = std::clamp(ui.sel, 0, count - 1);
+    constexpr int kRows = 6;
+    const int first = std::clamp(sel - kRows / 2, 0, std::max(0, count - kRows));
+    for (int i = 0; i < first; ++i) {
+        NextItem(true);
+    }
+    float y = 128;
+    for (int i = first; i < std::min(count, first + kRows); ++i) {
+        const StoreMod& mod = mods[static_cast<size_t>(i)];
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(g.P(64, y));
+        const std::string likes = std::to_string(mod.likes);
+        if (ListRow("##storemod", 600, 76, 0, Renderable(mod.name).c_str(),
+                    Renderable(mod.author) + (mod.category.empty() ? "" : "  -  " + mod.category), likes.c_str(), "likes", false)) {
+            g_in.activate = false;
+            ui.sel = i;
+            g_store.detailWanted = mod.id;  // handled below
+            ui.dialogBack = Screen::Mods;
+            // Start the download of the highlighted mod's first .zip once its page is known.
+            ui.storeInstallPending = true;
+        }
+        ImGui::PopID();
+        y += 82;
+    }
+    for (int i = first + kRows; i < count; ++i) {
+        NextItem(true);
+    }
+    // More pages as the end of the list comes near.
+    if (!complete && state != Fetch::Loading && sel >= count - 4) {
+        int page;
+        {
+            std::lock_guard<std::mutex> lock(g_store.mutex);
+            page = g_store.page;
+        }
+        StoreLoad(ui, page + 1, true);
+    }
+
+    // The details of the highlighted mod.
+    const StoreMod& cur = mods[static_cast<size_t>(sel)];
+    if (g_store.detailWanted != cur.id) {
+        g_store.detailWanted = cur.id;
+        g_store.wantedSince = Clock::now();
+    }
+    int detailId;
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        detailId = g_store.detailId;
+    }
+    const bool detailBusy = static_cast<Fetch>(g_store.detailState.load()) == Fetch::Loading;
+    if (detailId != cur.id && !detailBusy && Clock::now() - g_store.wantedSince > std::chrono::milliseconds(350)) {
+        ReapStoreWorkers();
+        OpenRetroNetwork(ui, false);
+        g_store.detailState.store(static_cast<int>(Fetch::Loading), std::memory_order_release);
+        g_store.detailThread = std::thread(StoreDetailWorker, cur.id);
+    }
+    DetailPanel(690, 128, 526, 484);
+    Text(716, 142, 28, Pal().text, Fit(28, Renderable(cur.name), 470, false).c_str());
+    Text(716, 182, 20, Pal().muted, (std::string(i18n::Tr("by")) + " " + Renderable(cur.author)).c_str());
+    std::vector<StoreFile> files;
+    std::string text, version, detailError;
+    int downloads = 0;
+    bool haveDetails = false;
+    {
+        std::lock_guard<std::mutex> lock(g_store.mutex);
+        haveDetails = g_store.detailId == cur.id;
+        files = g_store.files;
+        text = g_store.detailText;
+        version = g_store.version;
+        downloads = g_store.downloads;
+        detailError = g_store.detailError;
+    }
+    Text(716, 210, 19, Pal().muted,
+         (Fmt("%d likes", cur.likes) + "  -  " + Fmt("%d views", cur.views) + (haveDetails ? "  -  " + Fmt("%d downloads", downloads) : "")).c_str());
+    if (!haveDetails) {
+        Text(716, 262, 21, Pal().muted, detailBusy || detailError.empty() ? i18n::Tr("Loading...") : i18n::Tr("Could not load this mod."));
+    } else {
+        float ty = 250;
+        for (const std::string& line : WrapText(Renderable(text), 19, 470, 7)) {
+            Text(716, ty, 19, Pal().text, line.c_str());
+            ty += 26;
+        }
+        ty = std::max(ty + 14, 450.0f);
+        const StoreFile* zip = nullptr;
+        for (const StoreFile& f : files) {
+            if (Lower(f.name).size() > 4 && Lower(f.name).substr(Lower(f.name).size() - 4) == ".zip") {
+                zip = &f;
+                break;
+            }
+        }
+        if (zip != nullptr) {
+            Text(716, 540, 19, Pal().good,
+                 (std::string(i18n::Tr("A downloads")) + ":  " + Fit(19, Renderable(zip->name), 250, false) + "  (" + FormatSize(zip->size) + ")").c_str());
+        } else if (!files.empty()) {
+            Text(716, 540, 19, Pal().warn, i18n::Tr("This mod is not a .zip, so it cannot be installed here yet."));
+        }
+        // The A button or a tap on the highlighted row starts the download.
+        if (ui.storeInstallPending) {
+            ui.storeInstallPending = false;
+            if (zip != nullptr && g_store.dlState.load() == 0) {
+                OpenRetroNetwork(ui, true);
+                const std::string dest = std::string(SwitchMods::kFolder) + "/" + SafeFileName(cur.name, cur.id) + ".zip";
+                {
+                    std::lock_guard<std::mutex> lock(g_store.mutex);
+                    g_store.dlName = Renderable(cur.name);
+                    g_store.dlError.clear();
+                }
+                g_store.progress.done.store(0);
+                g_store.progress.total.store(static_cast<uint64_t>(std::max<long long>(0, zip->size)));
+                g_store.progress.cancel.store(false);
+                g_store.dlState.store(1, std::memory_order_release);
+                g_store.dlThread = std::thread(StoreDownloadWorker, zip->url, Renderable(cur.name), dest);
+            } else if (zip == nullptr) {
+                Notify(ui, "This mod is not a .zip, so it cannot be installed here yet.", Pal().warn, 5);
+            }
+        }
+    }
+    ui.storeInstallPending = false;
+    if (g_in.back) {
+        Go(ui, Screen::Home);
+    }
+    DrawMessage(ui);
+    DrawFooter({{'A', "Install"}, {'X', "Refresh"}, {'Y', "Category"}, {'B', "Back"}}, "");
 }
 
 void DrawPlaceholder(Ui& ui, const char* title) {
@@ -3234,6 +4087,9 @@ void DrawFrame(Ui& ui) {
     }
     ui.itemCounter = 0;
     ui.enabled.clear();
+    if (ui.screen != Screen::ThemeEdit) {
+        g_touchNoScroll = false;
+    }
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(io.DisplaySize);
@@ -3251,6 +4107,7 @@ void DrawFrame(Ui& ui) {
         } else {
         DrawBackground();
         g_tabbed = TabOf(ui.screen) >= 0 && !ui.zipJob;
+        g_subtitleX = ui.screen == Screen::Mods ? 420.0f : 64.0f;
         if (g_tabbed) {
             DrawTabBar(ui);
         }
@@ -3263,7 +4120,23 @@ void DrawFrame(Ui& ui) {
         case Screen::Browse: DrawBrowse(ui); break;
         case Screen::RetroDialog: DrawRetroDialog(ui); break;
         case Screen::RetroProgress: DrawRetroProgress(ui); break;
-        case Screen::Mods: DrawMods(ui); break;
+        case Screen::Mods:
+            DrawModsSegments(ui);
+            if (g_in.moveX != 0 && !ui.zipJob) {
+                g_modsPage = g_in.moveX > 0 ? 1 : 0;
+                ui.sel = 0;
+                ui.focusPending = true;
+                ui.modsLoaded = false;
+                if (g_modsPage == 1 && g_store.mods.empty()) {
+                    StoreLoad(ui, 1, false);
+                }
+            }
+            if (g_modsPage == 1 && !ui.zipJob) {
+                DrawStore(ui);
+            } else {
+                DrawMods(ui);
+            }
+            break;
         case Screen::Mii: DrawMii(ui); break;
         case Screen::Theme: DrawTheme(ui); break;
         case Screen::Rooms: DrawRooms(ui); break;
@@ -3427,6 +4300,7 @@ bool SwitchRunLauncher() {
     // the network before anything else runs.
     ui.retroJob.reset();
     StopOnlineWorkers();
+    StopStoreWorkers();
     if (ui.starting) {
         // The game starts in this process and opens the network itself.
         CloseRetroNetwork(ui);

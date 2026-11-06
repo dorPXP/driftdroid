@@ -240,3 +240,33 @@ Friends: %d of 30
 pending
 Select
 Apply
+Top colour
+Bottom colour
+Accent colour
+Drag on the square and the bar, or use the D-pad and the shoulder buttons.
+Left and right change a value, A opens a colour. Everything updates as you go.
+Next colour
+Cancel
+Installed
+Get more
+Loading mods...
+Could not load the mods. Try again with X.
+Category
+A downloads
+This mod is not a .zip, so it cannot be installed here yet.
+Loading...
+Could not load this mod.
+by
+Install
+%d mods
+%d likes
+%d views
+%d downloads
+Downloaded %s. Unpacking it now.
+Could not download %s.
+likes
+Skins
+Tracks
+UI
+Other
+All

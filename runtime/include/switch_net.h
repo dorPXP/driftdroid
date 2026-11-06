@@ -3,7 +3,9 @@
 // A small HTTPS GET client (mbedTLS, certificates checked against cacert.pem) and a JSON reader, for the
 // launcher's Rooms and Ranks pages. Blocking: call from a worker thread.
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -39,5 +41,17 @@ struct Response {
 
 Response HttpsGet(const char* host, const std::string& path, const std::filesystem::path& caBundle,
                   size_t maxBytes = 4'000'000);
+
+// Progress of a download, shared with the thread that started it.
+struct Progress {
+    std::atomic<uint64_t> done{0};
+    std::atomic<uint64_t> total{0};  // 0 until the size is known
+    std::atomic<bool> cancel{false};
+};
+
+// Downloads [url] (https only, redirects followed) into [destination], through a ".part" file that is
+// renamed when complete. Returns "" on success, otherwise a short reason.
+std::string HttpsDownload(const std::string& url, const std::filesystem::path& destination, const std::filesystem::path& caBundle,
+                          Progress* progress);
 
 }  // namespace SwitchNet
