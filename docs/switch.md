@@ -105,3 +105,5 @@ The launcher and the in-game menus follow the console's system language by defau
 in-game menu (Minus, then **All settings**) and use **Display → Language**; it applies the next time the game
 starts. The choice is stored in `/switch/WiiCompiled/language.cfg` (a language code such as `de` or `ja`; delete the
 file to follow the system language again). See [languages.md](languages.md).
+
+See also `docs/switch-launcher.md` for the launcher's pages, controls, themes and the Mods store.
