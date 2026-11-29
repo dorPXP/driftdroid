@@ -37,6 +37,7 @@ class RetroRewindInstallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        GamePack.refreshSupportedCode(this)
         if (intent == null || worker != null) {
             // Already running (or a stray restart with no intent) - nothing new to start.
             return START_NOT_STICKY

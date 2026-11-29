@@ -580,6 +580,23 @@ int32_t HandleIpTopIoctlv(uint32_t cmd, const std::vector<IoVector>& in, const s
                         fd, ip, isNasLoginSocket ? 1 : 0, s->nasLoginRequest ? 1 : 0,
                         IsNasAddress(s->peerAddr.sin_addr.s_addr) ? 1 : 0,
                         (forceNonBlock || s->nonblocking) ? 1 : 0, streamWaitMs, waitReady ? 1 : 0);
+#if defined(__linux__)
+                // What the kernel knows about this connection after the wait: state 1 = established,
+                // unacked > 0 or retrans > 0 means our request never reached the server (packets lost on
+                // the way); unacked 0 with no reply means the server side took the request and stayed
+                // silent. rtt is in microseconds. Logging only, nothing is sent.
+                if (isNasLoginSocket) {
+                    tcp_info info{};
+                    socklen_t infoLen = sizeof(info);
+                    if (::getsockopt(s->native, IPPROTO_TCP, TCP_INFO, &info, &infoLen) == 0) {
+                        NetFail("login-tcpinfo: fd=%u state=%u unacked=%u retransmits=%u total_retrans=%u rtt_us=%u mss=%u",
+                                fd, static_cast<unsigned>(info.tcpi_state), static_cast<unsigned>(info.tcpi_unacked),
+                                static_cast<unsigned>(info.tcpi_retransmits),
+                                static_cast<unsigned>(info.tcpi_total_retrans), static_cast<unsigned>(info.tcpi_rtt),
+                                static_cast<unsigned>(info.tcpi_snd_mss));
+                    }
+                }
+#endif
             }
         }
         if (waitReady) {

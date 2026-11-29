@@ -9,7 +9,7 @@
     <AssemblyName>DriftDroidBuilder</AssemblyName>
     <RootNamespace>DriftDroidBuilder</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <Product>DriftDroid Builder</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/icon.ico</ApplicationIcon>

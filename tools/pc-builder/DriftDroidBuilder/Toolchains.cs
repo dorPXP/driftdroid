@@ -100,12 +100,7 @@ public static class Toolchains
     /// its own installer, so the builder uses an existing install rather than downloading it.</summary>
     public static string Switch()
     {
-        var candidates = new List<string?>
-        {
-            Environment.GetEnvironmentVariable("DEVKITPRO"),
-            OperatingSystem.IsWindows() ? @"C:\devkitPro" : "/opt/devkitpro",
-        };
-        foreach (var dir in candidates.Where(c => !string.IsNullOrEmpty(c)).Select(c => ToNativePath(c!)))
+        foreach (var dir in SwitchCandidates().Select(ToNativePath).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var gcc = Path.Combine(dir, "devkitA64", "bin", OperatingSystem.IsWindows() ? "aarch64-none-elf-g++.exe" : "aarch64-none-elf-g++");
             var elf2nro = Path.Combine(dir, "tools", "bin", OperatingSystem.IsWindows() ? "elf2nro.exe" : "elf2nro");
@@ -119,6 +114,44 @@ public static class Toolchains
             "  1. Get the devkitPro installer: https://github.com/devkitPro/installer/releases\n" +
             "  2. Install it and tick \"Switch Development\".\n" +
             "  3. Run this builder again.");
+    }
+
+    /// <summary>Where devkitPro might be. The installer puts DEVKITPRO in the system environment, which a
+    /// program that was already open (or started from a stale shortcut) does not see, so the registry copy is read
+    /// too; people also install to another drive or folder, so every fixed drive is tried.</summary>
+    private static IEnumerable<string> SwitchCandidates()
+    {
+        var found = new List<string?> { Environment.GetEnvironmentVariable("DEVKITPRO") };
+        if (OperatingSystem.IsWindows())
+        {
+            found.Add(Environment.GetEnvironmentVariable("DEVKITPRO", EnvironmentVariableTarget.Machine));
+            found.Add(Environment.GetEnvironmentVariable("DEVKITPRO", EnvironmentVariableTarget.User));
+            found.Add(@"C:\devkitPro");
+            try
+            {
+                foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed))
+                {
+                    found.Add(Path.Combine(drive.Name, "devkitPro"));
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+        else
+        {
+            found.Add("/opt/devkitpro");
+        }
+        // A devkitA64\bin folder on PATH also gives the install away.
+        foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            var trimmed = entry.Trim().Trim('"').TrimEnd('\\', '/');
+            if (trimmed.EndsWith("devkitA64" + Path.DirectorySeparatorChar + "bin", StringComparison.OrdinalIgnoreCase))
+            {
+                found.Add(Path.GetDirectoryName(Path.GetDirectoryName(trimmed)));
+            }
+        }
+        return found.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!);
     }
 
     /// <summary>devkitPro's installer sets DEVKITPRO to an MSYS path such as /opt/devkitpro.</summary>

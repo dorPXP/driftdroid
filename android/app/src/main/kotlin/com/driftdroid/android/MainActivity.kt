@@ -424,7 +424,6 @@ class MainActivity : SDLActivity() {
             // The game's own Wii Wheel code steers; tilt steering on the touch stick would fight it.
             wiiWheel?.start()
         } else if (motionSteering?.enabled == true) {
-            touchControls?.setMotionSteeringActive(true)
             motionSteering?.start()
         }
     }
@@ -491,7 +490,6 @@ class MainActivity : SDLActivity() {
         fun applyTilt(value: Boolean) {
             if (steering.enabled == value) return
             steering.enabled = value
-            touchControls?.setMotionSteeringActive(value)
             if (value) {
                 steering.start()
                 steering.recenter()

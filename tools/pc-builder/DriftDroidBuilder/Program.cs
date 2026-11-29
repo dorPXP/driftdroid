@@ -81,6 +81,23 @@ public static class Program
             Console.WriteLine($"{check.Title}: {check.Detail}");
             return check.Ok ? 0 : 1;
         }
+        if (args.Length == 4 && args[0] == "--check-console-updates")
+        {
+            // Support: what a Switch build would tell the console about the updates after a release.
+            try
+            {
+                foreach (var u in await RetroRewindSource.ConsoleUpdatesAsync(args[1], args[2], args[3]))
+                {
+                    Console.WriteLine($"{u.Version} {u.Host} {u.Path} {u.ArchiveBytes} {u.TableOffset} {u.TableBytes} {u.TableSha256} {u.CodeSha256} {u.UnpackedBytes}");
+                }
+                return 0;
+            }
+            catch (BuildException e)
+            {
+                Console.WriteLine(e.Message);
+                return 1;
+            }
+        }
         if (args.Length >= 1 && args[0] == "--check-retro-rewind")
         {
             // Support: which Retro Rewind code a build made now would use.

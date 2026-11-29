@@ -1,4 +1,4 @@
-DriftDroid Builder 1.4.0
+DriftDroid Builder 1.4.1
 ========================
 
 This program makes DriftDroid's Switch files, and an optional Android game pack with the newest
@@ -23,7 +23,7 @@ How to use it:
      computer. The first time it also downloads the Android compiler (about 700 MB).
   4. When it is done, the window tells you what to copy where. The files are in the "output"
      folder:
-       Android: DriftDroid-GamePack-1.4.0.zip
+       Android: DriftDroid-GamePack-1.4.1.zip
          Copy it to your phone, open DriftDroid and tap "Import game pack".
        Switch:  switch/DriftDroid.nro and switch/RetroRewind.nro
          Copy DriftDroid.nro to /switch/ and RetroRewind.nro to /switch/WiiCompiled/ on the SD card.
@@ -33,9 +33,14 @@ How to use it:
   --android and/or --switch, and the disc image:  ./DriftDroidBuilder --android mkwii.iso
 
 Retro Rewind updates:
-  The builder always uses the newest Retro Rewind it finds on Retro Rewind's own update server.
-  When Retro Rewind releases an update, run the builder again and import the new pack (or copy the
-  new RetroRewind.nro). You do not need a new DriftDroid or a new builder for that.
+  The builder always uses the newest Retro Rewind it finds on Retro Rewind's own update server, so
+  when Retro Rewind releases an update, run this same builder again. This usually needs no new
+  DriftDroid or builder, but a big change in Retro Rewind or Retro WFC can still need one. The
+  builder does not update itself, and releases newer than it are untested.
+  Android: import the new game pack. The app then accepts that release and downloads it.
+  Switch: copy BOTH new files (DriftDroid.nro and RetroRewind.nro). DriftDroid then offers to
+  update Retro Rewind and downloads it. It will not start Retro Rewind with files from a different
+  release. After an update that changes only tracks or other files, choose Download again.
   To build for an older Retro Rewind release, add  --retro-rewind 6.13.3  (the version you want).
 
 A game pack only works with the DriftDroid version it was made for. When DriftDroid updates, get the

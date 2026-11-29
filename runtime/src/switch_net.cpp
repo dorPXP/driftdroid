@@ -642,8 +642,16 @@ std::string HttpsDownload(const std::string& url, const std::filesystem::path& d
         std::filesystem::remove(partial, ec);
         return "could not write the file";
     }
+    // Horizon's rename does not replace an existing file (a mod downloaded a second time).
+    std::filesystem::remove(destination, ec);
+    ec.clear();
     std::filesystem::rename(partial, destination, ec);
-    return ec ? "could not finish the file" : "";
+    if (ec) {
+        std::error_code cleanupEc;
+        std::filesystem::remove(partial, cleanupEc);
+        return "could not finish the file";
+    }
+    return "";
 }
 #endif  // SWITCHNET_JSON_ONLY
 

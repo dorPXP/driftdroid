@@ -40,10 +40,13 @@
 
 #include "boot_banner.h"
 extern "C" void AuroraSwitchRestoreControllers();  // aurora-main/lib/switch/input_switch.cpp
+#include "retro_pack_state.h"
 #include "retro_rewind_download.h"
 #include "runtime_config.h"
 #include "runtime_product.h"
+#include "switch_images.h"
 #include "switch_mii_data.h"
+#include "switch_mii_face.h"
 #include "switch_mods.h"
 #include "switch_net.h"
 #include <mbedtls/md5.h>
@@ -55,6 +58,9 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using SwitchImport::DataState;
 using SwitchImport::DiscImage;
+
+// Defined only in DriftDroid Builder builds (tools/pc-builder/DriftDroidBuilder/Builder.cs).
+extern "C" __attribute__((weak)) const char* RuntimeBuiltRetroCodeSha256();
 
 namespace {
 
@@ -799,6 +805,8 @@ struct Ui {
     DataState dataState = DataState::Missing;
     bool retroRewindApp = false;   // RetroRewind.nro is beside this app (base game only)
     bool retroRewindPack = false;  // the RetroRewind6 folder is on the card
+    // Whether that pack's game code is the one this build was translated from.
+    RetroPackState retroPackState = RetroPackState::Ready;
 
     // Import list
     std::vector<DiscImage> images;
@@ -925,9 +933,31 @@ bool FileExists(const char* path) {
     return false;
 }
 
+// The Code.pul this program's Retro Rewind code was translated from. A DriftDroid Builder build
+// carries its own (tools/pc-builder writes it beside the translated code); otherwise it is the
+// release the console's downloader installs.
+const char* BuiltRetroCodeSha256() {
+    if (RuntimeBuiltRetroCodeSha256 != nullptr) {
+        return RuntimeBuiltRetroCodeSha256();
+    }
+    return RetroRewindDownload::PinnedRelease().codePulSha256;
+}
+
+bool RetroPackOutdated(const Ui& ui) {
+    return ui.retroRewindPack && ui.retroPackState != RetroPackState::Ready;
+}
+
+constexpr const char* kRetroMismatchNotice =
+    "This DriftDroid was built for a different Retro Rewind. Copy that release's RetroRewind6 folder to the SD card.";
+
 void RefreshData(Ui& ui) {
     ui.dataState = SwitchImport::GetDataState(ui.dataRoot);
-    ui.retroRewindPack = !SwitchFindRetroRewindRoot().empty();
+    const std::string retroRoot = SwitchFindRetroRewindRoot();
+    ui.retroRewindPack = !retroRoot.empty();
+    ui.retroPackState = ui.retroRewindPack
+        ? CheckRetroPack(RetroRewindDownload::InstalledCodeSha256(retroRoot), BuiltRetroCodeSha256(),
+                         RetroRewindDownload::LatestCodeSha256())
+        : RetroPackState::Ready;
     ui.retroRewindApp = !RuntimeProduct::IsRetroRewind() && FileExists(kRetroRewindNro);
 }
 
@@ -953,6 +983,7 @@ struct RoomPlayer {
     std::string friendCode;
     int vr = -1;
     bool host = false;
+    SwitchMiiFace::Face face;
 };
 
 struct RoomInfo {
@@ -971,6 +1002,7 @@ struct RankedPlayer {
     int day = 0;
     int week = 0;
     int month = 0;
+    SwitchMiiFace::Face face;
 };
 
 enum class Fetch { Idle, Loading, Ready, Failed };
@@ -984,11 +1016,12 @@ struct Online {
     std::atomic<int> ranksState{0};
     std::thread roomsThread;
     std::thread ranksThread;
-    std::vector<RoomInfo> rooms;
+    // Published whole when a fetch finishes; the draw code only copies the pointer.
+    std::shared_ptr<const std::vector<RoomInfo>> rooms = std::make_shared<const std::vector<RoomInfo>>();
     int totalPlayers = 0;
     std::string roomsError;
     Clock::time_point roomsAt{};
-    std::vector<RankedPlayer> ranks;
+    std::shared_ptr<const std::vector<RankedPlayer>> ranks = std::make_shared<const std::vector<RankedPlayer>>();
     std::string ranksError;
     Clock::time_point ranksAt{};
 };
@@ -1273,6 +1306,12 @@ void DrawHome(Ui& ui) {
                 primary = false;
                 status = "The Retro Rewind pack is not on the SD card yet";
                 dot = Pal().warn;
+            } else if (RetroPackOutdated(ui)) {
+                label = ui.retroPackState == RetroPackState::UpdateAvailable ? "Update Retro Rewind"
+                                                                            : "Pack does not match";
+                primary = false;
+                status = "The Retro Rewind pack on the card is for another version";
+                dot = Pal().warn;
             }
         } else if (!ui.retroRewindApp) {
             label = "Needs RetroRewind.nro";
@@ -1283,6 +1322,12 @@ void DrawHome(Ui& ui) {
             label = kRetroRewindDownloadLabel;
             primary = false;
             status = "The Retro Rewind pack is not on the SD card yet";
+            dot = Pal().warn;
+        } else if (RetroPackOutdated(ui)) {
+            label = ui.retroPackState == RetroPackState::UpdateAvailable ? "Update Retro Rewind"
+                                                                        : "Pack does not match";
+            primary = false;
+            status = "The Retro Rewind pack on the card is for another version";
             dot = Pal().warn;
         } else if (!installed) {
             label = "Install the game first";
@@ -1301,14 +1346,18 @@ void DrawHome(Ui& ui) {
                     ui.starting = true;
                 } else if (!installed) {
                     openImport();
+                } else if (ui.retroPackState == RetroPackState::NeedsMatchingPack && ui.retroRewindPack) {
+                    Notify(ui, kRetroMismatchNotice, Pal().bad, 8);
                 } else {
                     Go(ui, Screen::RetroDialog);
                 }
             } else if (locked) {
                 if (!ui.retroRewindApp) {
                     Notify(ui, "Put RetroRewind.nro in /switch/WiiCompiled on the SD card.");
-                } else if (!ui.retroRewindPack) {
+                } else if (!ui.retroRewindPack || ui.retroPackState == RetroPackState::UpdateAvailable) {
                     Go(ui, Screen::RetroDialog);
+                } else if (ui.retroPackState == RetroPackState::NeedsMatchingPack) {
+                    Notify(ui, kRetroMismatchNotice, Pal().bad, 8);
                 } else {
                     Notify(ui, "Install Mario Kart Wii first.");
                 }
@@ -1366,8 +1415,8 @@ void DrawHome(Ui& ui) {
         std::string line;
         {
             std::lock_guard<std::mutex> lock(g_online.mutex);
-            if (RoomsState() == Fetch::Ready || !g_online.rooms.empty()) {
-                line = Fmt("%d racers in %d rooms", g_online.totalPlayers, static_cast<int>(g_online.rooms.size()));
+            if (RoomsState() == Fetch::Ready || !g_online.rooms->empty()) {
+                line = Fmt("%d racers in %d rooms", g_online.totalPlayers, static_cast<int>(g_online.rooms->size()));
             }
         }
         if (line.empty()) {
@@ -1403,8 +1452,17 @@ void DrawHome(Ui& ui) {
 // ---------------------------------------------------------------------------------------------
 
 // A two-line list row. Returns true when activated.
+// Set just before a ListRow call to give that row a picture slot on its left (0 = an empty slot while the
+// picture loads). Cleared by the row.
+bool g_rowThumbSlot = false;
+ImTextureID g_rowThumb = 0;
+
 bool ListRow(const char* id, float width, float height, ImU32 stripe, const char* title, const std::string& detail,
              const char* rightTop, const char* rightBottom, bool /*unused*/) {
+    const bool thumbSlot = g_rowThumbSlot;
+    const ImTextureID thumb = g_rowThumb;
+    g_rowThumbSlot = false;
+    g_rowThumb = 0;
     const int index = NextItem(true);
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(width, height));
     if (clicked) {
@@ -1430,7 +1488,17 @@ bool ListRow(const char* id, float width, float height, ImU32 stripe, const char
         g.dl->AddRectFilled(ImVec2(a.x + 14 * g.s, a.y + 16 * g.s), ImVec2(a.x + 20 * g.s, b.y - 16 * g.s), stripe,
                             3.0f * g.s);
     }
-    const float left = (a.x - g.ox) / g.s + (stripe != 0 ? 40.0f : 28.0f);
+    float left = (a.x - g.ox) / g.s + (stripe != 0 ? 40.0f : 28.0f);
+    if (thumbSlot) {
+        const ImVec2 ta(a.x + 12 * g.s, a.y + 10 * g.s);
+        const ImVec2 tb(ta.x + 100 * g.s, ta.y + (height - 20) * g.s);
+        if (thumb != 0) {
+            g.dl->AddImageRounded(thumb, ta, tb, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f * g.s);
+        } else {
+            g.dl->AddRectFilled(ta, tb, IM_COL32(255, 255, 255, 28), 8.0f * g.s);
+        }
+        left = (a.x - g.ox) / g.s + 124.0f;
+    }
     const float top = a.y / g.s;
     const float rightWidth = (rightTop != nullptr ? std::max(TextWidth(24, rightTop), TextWidth(18, rightBottom ? rightBottom : "")) / g.s : 0.0f) + 24;
     const float textWidth = width - (left - (a.x - g.ox) / g.s) - rightWidth - 28;
@@ -1733,12 +1801,15 @@ void DrawRetroDialog(Ui& ui) {
     g.dl->AddRect(g.P(x, y), g.P(x + w, y + h), Pal().border, 22.0f * g.s, 0, 1.0f * g.s);
 
     const bool resume = FileExists(kRetroRewindPartialDir);
-    Text(x + 44, y + 40, 38, Pal().text, ui.retroRewindPack ? "Download Retro Rewind again?" : "Download Retro Rewind?");
+    const bool update = RetroPackOutdated(ui);
+    Text(x + 44, y + 40, 38, Pal().text,
+         update ? "Update Retro Rewind?" : ui.retroRewindPack ? "Download Retro Rewind again?" : "Download Retro Rewind?");
     const std::string line1 = Fmt("Version %s, straight from the official Retro Rewind server.", RetroRewindDownload::PinnedVersion());
     TextFit(x + 44, y + 110, 24, Pal().text, line1.c_str(), w - 88);
     TextFit(x + 44, y + 154, 21, Pal().muted,
             resume ? "Continues the download that was started before."
-                   : "About 1.8 GB to download; needs Wi-Fi and 2.3 GB free on the SD card.", w - 88);
+            : update ? "Usually a small update. A very old pack is downloaded again (about 1.8 GB)."
+                     : "About 1.8 GB to download; needs Wi-Fi and 2.3 GB free on the SD card.", w - 88);
     TextFit(x + 44, y + 190, 21, Pal().muted, "It can take 10 to 30 minutes. Keep the console on.", w - 88);
     if (ui.retroRewindPack) {
         TextFit(x + 44, y + 226, 21, Pal().muted, "The pack you have now stays in use until the new one is complete.", w - 88);
@@ -1841,7 +1912,11 @@ void DrawDone(Ui& ui) {
         }
     } else if (ui.resultOk) {
         if (Button("##play", "Play now", nullptr, bx, by, bw, 74, Tone::Primary, true, ui.focusPending)) {
-            ui.starting = true;
+            if (RuntimeProduct::IsRetroRewind() && (!ui.retroRewindPack || RetroPackOutdated(ui))) {
+                Go(ui, Screen::Home);  // the Retro Rewind card there offers the pack
+            } else {
+                ui.starting = true;
+            }
         }
         by += 86;
         if (Button("##menu", "Back to menu", nullptr, bx, by, bw, 74, Tone::Normal)) {
@@ -2568,6 +2643,9 @@ void RoomsWorker() {
                             }
                         }
                         rp.name = CleanName(name);
+                        if (const SwitchNet::Json* mii = pl.Get("mii")) {
+                            SwitchMiiFace::FromBase64(mii->Str("data"), &rp.face);
+                        }
                         rp.friendCode = pl.Str("friendCode");
                         rp.vr = pl.Has("vr") ? static_cast<int>(pl.Num("vr")) : -1;
                         rp.host = pl.Bool("isOpenHost");
@@ -2607,7 +2685,7 @@ void RoomsWorker() {
     {
         std::lock_guard<std::mutex> lock(g_online.mutex);
         if (error.empty()) {
-            g_online.rooms = std::move(rooms);
+            g_online.rooms = std::make_shared<const std::vector<RoomInfo>>(std::move(rooms));
             g_online.totalPlayers = total;
             g_online.roomsError.clear();
         } else {
@@ -2634,6 +2712,7 @@ void RanksWorker() {
         for (const SwitchNet::Json& p : root.array) {
             RankedPlayer rp;
             rp.name = CleanName(p.Str("name"));
+            SwitchMiiFace::FromBase64(p.Str("miiData"), &rp.face);
             rp.friendCode = p.Str("friendCode");
             rp.vehicle = p.Str("vehiclePreference");
             rp.vr = static_cast<int>(p.Num("vr"));
@@ -2649,7 +2728,7 @@ void RanksWorker() {
     {
         std::lock_guard<std::mutex> lock(g_online.mutex);
         if (error.empty()) {
-            g_online.ranks = std::move(ranks);
+            g_online.ranks = std::make_shared<const std::vector<RankedPlayer>>(std::move(ranks));
             g_online.ranksError.clear();
         } else {
             g_online.ranksError = error;
@@ -2720,22 +2799,43 @@ void DrawStatusBlock(const char* text, bool error) {
     TextCentered(640, 292, 28, error ? Pal().warn : Pal().text, text);
 }
 
+// Pictures of the racers' Miis come from rwfc.net itself (the same host as the Rooms and Ranks data), by
+// friend code; players it has no picture for, and the moments while one loads, get a plain avatar drawn from
+// the Mii's own colours. Nothing here touches Nintendo's servers.
+// A Mii's face with its top-left corner at (x, y) in launcher units, [size] units wide.
+void DrawMiiPicture(const SwitchMiiFace::Face& face, const std::string& friendCode, float x, float y, float size) {
+    ImTextureID texture = 0;
+    if (!friendCode.empty()) {
+        texture = SwitchImages::Get(kRwfcHost, "/api/leaderboard/player/" + friendCode, "miiImageBase64");
+    }
+    const ImVec2 a = g.P(x, y);
+    const ImVec2 b = g.P(x + size, y + size);
+    const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    if (texture != 0) {
+        g.dl->AddCircleFilled(mid, size * g.s * 0.5f, IM_COL32(255, 255, 255, 40), 32);
+        g.dl->AddImage(texture, a, b);
+    } else {
+        SwitchMiiFace::DrawAvatar(g.dl, mid, size * g.s, face.valid ? &face : nullptr);
+    }
+}
+
 void DrawRooms(Ui& ui) {
     if (g_in.x) {
         StartRooms(ui, true);
     }
     const Fetch state = RoomsState();
-    std::vector<RoomInfo> rooms;
+    std::shared_ptr<const std::vector<RoomInfo>> roomsSnap;
     int total = 0;
     std::string error;
     Clock::time_point at{};
     {
         std::lock_guard<std::mutex> lock(g_online.mutex);
-        rooms = g_online.rooms;
+        roomsSnap = g_online.rooms;
         total = g_online.totalPlayers;
         error = g_online.roomsError;
         at = g_online.roomsAt;
     }
+    const std::vector<RoomInfo>& rooms = *roomsSnap;
     if (state == Fetch::Ready || !rooms.empty()) {
         const std::string head = Fmt("%d racers online in %d rooms", total, static_cast<int>(rooms.size()));
         Text(64, 92, 20, Pal().muted, (head + "  -  " + AgoText(at) + (state == Fetch::Loading ? "  ..." : "")).c_str());
@@ -2801,7 +2901,8 @@ void DrawRooms(Ui& ui) {
         if (shown >= 11) {
             break;
         }
-        Text(716, py, 22, Pal().text, Fit(22, Renderable(pl.name) + (pl.host ? "  *" : ""), 330, false).c_str());
+        DrawMiiPicture(pl.face, pl.friendCode, 716, py - 3, 30);
+        Text(756, py, 22, Pal().text, Fit(22, Renderable(pl.name) + (pl.host ? "  *" : ""), 290, false).c_str());
         if (pl.vr >= 0) {
             TextRight(1190, py, 22, Pal().muted, GroupDigits(pl.vr).c_str());
         }
@@ -2822,15 +2923,16 @@ void DrawRanks(Ui& ui) {
         StartRanks(ui, true);
     }
     const Fetch state = RanksState();
-    std::vector<RankedPlayer> ranks;
+    std::shared_ptr<const std::vector<RankedPlayer>> ranksSnap;
     std::string error;
     Clock::time_point at{};
     {
         std::lock_guard<std::mutex> lock(g_online.mutex);
-        ranks = g_online.ranks;
+        ranksSnap = g_online.ranks;
         error = g_online.ranksError;
         at = g_online.ranksAt;
     }
+    const std::vector<RankedPlayer>& ranks = *ranksSnap;
     if (ranks.empty()) {
         DrawHeader("Ranks", "The VR leaderboard of Retro Rewind.");
         if (state == Fetch::Loading || state == Fetch::Idle) {
@@ -2875,7 +2977,8 @@ void DrawRanks(Ui& ui) {
     }
     const RankedPlayer& cur = ranks[static_cast<size_t>(sel)];
     DetailPanel(690, 128, 526, 484);
-    Text(716, 142, 30, Pal().text, Fit(30, Renderable(cur.name), 470, false).c_str());
+    DrawMiiPicture(cur.face, cur.friendCode, 1098, 138, 96);
+    Text(716, 142, 30, Pal().text, Fit(30, Renderable(cur.name), 360, false).c_str());
     Text(716, 184, 22, Pal().muted, cur.friendCode.c_str());
     Text(716, 240, 54, Pal().warn, GroupDigits(cur.vr).c_str());
     Text(716, 302, 20, Pal().muted, "VR");
@@ -3536,6 +3639,8 @@ struct StoreMod {
     std::string category;
     int likes = 0;
     int views = 0;
+    std::string thumbHost;  // the first preview picture (220 px wide), if the mod has one
+    std::string thumbPath;
 };
 
 struct StoreFile {
@@ -3556,7 +3661,7 @@ struct Store {
     std::mutex mutex;
     std::atomic<int> listState{0};
     std::thread listThread;
-    std::vector<StoreMod> mods;
+    std::shared_ptr<const std::vector<StoreMod>> mods = std::make_shared<const std::vector<StoreMod>>();
     int total = 0;
     int page = 0;
     bool complete = false;
@@ -3569,6 +3674,7 @@ struct Store {
     int detailWanted = -1;    // the mod the highlight is on
     Clock::time_point wantedSince{};
     std::string detailText;
+    std::vector<std::pair<std::string, std::string>> detailImages;  // (host, path) of the preview pictures
     std::vector<StoreFile> files;
     int downloads = 0;
     std::string version;
@@ -3581,6 +3687,10 @@ struct Store {
     std::string dlError;
 };
 Store g_store;
+bool StoreListEmpty() {
+    std::lock_guard<std::mutex> lock(g_store.mutex);
+    return g_store.mods->empty();
+}
 int g_modsPage = 0;  // 0 installed mods, 1 the store
 
 std::string StripHtml(const std::string& html) {
@@ -3703,6 +3813,24 @@ void StoreListWorker(int category, int page, bool append) {
                 }
                 m.likes = static_cast<int>(r.Num("_nLikeCount"));
                 m.views = static_cast<int>(r.Num("_nViewCount"));
+                if (const SwitchNet::Json* media = r.Get("_aPreviewMedia")) {
+                    if (const SwitchNet::Json* images = media->Get("_aImages")) {
+                        if (!images->array.empty()) {
+                            const SwitchNet::Json& im = images->array[0];
+                            std::string base = im.Str("_sBaseUrl");
+                            std::string file = im.Str("_sFile220");
+                            if (file.empty()) {
+                                file = im.Str("_sFile");
+                            }
+                            // "https://images.gamebanana.com/img/ss/mods" -> host + path
+                            if (base.compare(0, 8, "https://") == 0 && !file.empty()) {
+                                const size_t slash = base.find('/', 8);
+                                m.thumbHost = base.substr(8, slash == std::string::npos ? std::string::npos : slash - 8);
+                                m.thumbPath = (slash == std::string::npos ? "" : base.substr(slash)) + "/" + file;
+                            }
+                        }
+                    }
+                }
                 if (m.id > 0) {
                     mods.push_back(std::move(m));
                 }
@@ -3721,12 +3849,15 @@ void StoreListWorker(int category, int page, bool append) {
         if (g_store.category != category) {
             // The category changed while this was loading: drop the result.
         } else if (error.empty()) {
-            if (!append) {
-                g_store.mods.clear();
+            // Copy-on-write: the draw code may still hold the previous list.
+            auto next = std::make_shared<std::vector<StoreMod>>();
+            if (append) {
+                *next = *g_store.mods;
             }
             for (StoreMod& m : mods) {
-                g_store.mods.push_back(std::move(m));
+                next->push_back(std::move(m));
             }
+            g_store.mods = std::move(next);
             g_store.total = total;
             g_store.page = page;
             g_store.complete = complete;
@@ -3750,10 +3881,28 @@ void StoreDetailWorker(int id) {
         error = "unreadable answer";
     }
     std::vector<StoreFile> files;
+    std::vector<std::pair<std::string, std::string>> images;
     std::string text, version;
     int downloads = 0;
     if (error.empty()) {
         text = StripHtml(root.Str("_sText"));
+        if (const SwitchNet::Json* media = root.Get("_aPreviewMedia")) {
+            if (const SwitchNet::Json* list = media->Get("_aImages")) {
+                for (const SwitchNet::Json& im : list->array) {
+                    const std::string base = im.Str("_sBaseUrl");
+                    std::string file = im.Str("_sFile220");
+                    if (file.empty()) {
+                        file = im.Str("_sFile");
+                    }
+                    if (base.compare(0, 8, "https://") != 0 || file.empty()) {
+                        continue;
+                    }
+                    const size_t slash = base.find('/', 8);
+                    images.emplace_back(base.substr(8, slash == std::string::npos ? std::string::npos : slash - 8),
+                                        (slash == std::string::npos ? std::string() : base.substr(slash)) + "/" + file);
+                }
+            }
+        }
         version = root.Str("_sVersion");
         downloads = static_cast<int>(root.Num("_nDownloadCount"));
         if (const SwitchNet::Json* list = root.Get("_aFiles")) {
@@ -3772,6 +3921,7 @@ void StoreDetailWorker(int id) {
         std::lock_guard<std::mutex> lock(g_store.mutex);
         g_store.detailId = id;
         g_store.detailText = std::move(text);
+        g_store.detailImages = std::move(images);
         g_store.files = std::move(files);
         g_store.downloads = downloads;
         g_store.version = std::move(version);
@@ -3832,7 +3982,7 @@ void StoreSetCategory(Ui& ui, int category) {
     {
         std::lock_guard<std::mutex> lock(g_store.mutex);
         g_store.category = category;
-        g_store.mods.clear();
+        g_store.mods = std::make_shared<const std::vector<StoreMod>>();
         g_store.page = 0;
         g_store.complete = false;
         g_store.detailId = -1;
@@ -3903,7 +4053,7 @@ void DrawModsSegments(Ui& ui) {
             ui.sel = 0;
             ui.focusPending = true;
             ui.modsLoaded = false;
-            if (i == 1 && g_store.mods.empty()) {
+            if (i == 1 && StoreListEmpty()) {
                 StoreLoad(ui, 1, false);
             }
         }
@@ -3956,18 +4106,19 @@ void DrawStore(Ui& ui) {
     }
 
     const Fetch state = static_cast<Fetch>(g_store.listState.load());
-    std::vector<StoreMod> mods;
+    std::shared_ptr<const std::vector<StoreMod>> modsSnap;
     std::string error;
     int total = 0, category = 0;
     bool complete = false;
     {
         std::lock_guard<std::mutex> lock(g_store.mutex);
-        mods = g_store.mods;
+        modsSnap = g_store.mods;
         error = g_store.listError;
         total = g_store.total;
         category = g_store.category;
         complete = g_store.complete;
     }
+    const std::vector<StoreMod>& mods = *modsSnap;
     if (g_in.y) {
         StoreSetCategory(ui, (category + 1) % kStoreCategoryCount);
         return;
@@ -4009,6 +4160,8 @@ void DrawStore(Ui& ui) {
         ImGui::PushID(i);
         ImGui::SetCursorScreenPos(g.P(64, y));
         const std::string likes = std::to_string(mod.likes);
+        g_rowThumbSlot = true;
+        g_rowThumb = SwitchImages::Get(mod.thumbHost, mod.thumbPath);
         if (ListRow("##storemod", 600, 76, 0, Renderable(mod.name).c_str(),
                     Renderable(mod.author) + (mod.category.empty() ? "" : "  -  " + mod.category), likes.c_str(), "likes", false)) {
             g_in.activate = false;
@@ -4056,6 +4209,7 @@ void DrawStore(Ui& ui) {
     Text(716, 142, 28, Pal().text, Fit(28, Renderable(cur.name), 470, false).c_str());
     Text(716, 182, 20, Pal().muted, (std::string(i18n::Tr("by")) + " " + Renderable(cur.author)).c_str());
     std::vector<StoreFile> files;
+    std::vector<std::pair<std::string, std::string>> pictures;
     std::string text, version, detailError;
     int downloads = 0;
     bool haveDetails = false;
@@ -4063,6 +4217,7 @@ void DrawStore(Ui& ui) {
         std::lock_guard<std::mutex> lock(g_store.mutex);
         haveDetails = g_store.detailId == cur.id;
         files = g_store.files;
+        pictures = g_store.detailImages;
         text = g_store.detailText;
         version = g_store.version;
         downloads = g_store.downloads;
@@ -4077,6 +4232,30 @@ void DrawStore(Ui& ui) {
         for (const std::string& line : WrapText(Renderable(text), 19, 470, 7)) {
             Text(716, ty, 19, Pal().text, line.c_str());
             ty += 26;
+        }
+        ty += 10;
+        // The mod's preview pictures under the description, as many as fit above the download line.
+        {
+            constexpr float kW = 150, kH = 84, kGap = 12;
+            const int total = static_cast<int>(pictures.size());
+            int shown = 0;
+            for (float row = ty; row + kH <= 530 && shown < total; row += kH + 10) {
+                for (int col = 0; col < 3 && shown < total; ++col, ++shown) {
+                    const float x = 716 + col * (kW + kGap);
+                    const ImVec2 a = g.P(x, row);
+                    const ImVec2 b = g.P(x + kW, row + kH);
+                    const ImTextureID tex = SwitchImages::Get(pictures[static_cast<size_t>(shown)].first,
+                                                              pictures[static_cast<size_t>(shown)].second);
+                    if (tex != 0) {
+                        g.dl->AddImageRounded(tex, a, b, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f * g.s);
+                    } else {
+                        g.dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 28), 8.0f * g.s);
+                    }
+                }
+            }
+            if (shown < total) {
+                TextRight(1190, 582, 18, Pal().muted, Fmt("+ %d more pictures", total - shown).c_str());
+            }
         }
         ty = std::max(ty + 14, 450.0f);
         const StoreFile* zip = nullptr;
@@ -4131,6 +4310,7 @@ void DrawPlaceholder(Ui& ui, const char* title) {
 }
 
 void DrawFrame(Ui& ui) {
+    SwitchImages::NewFrame();
     const ImGuiIO& io = ImGui::GetIO();
     g.display = io.DisplaySize;
     g.s = std::max(0.25f, io.DisplaySize.y / 720.0f);
@@ -4197,7 +4377,7 @@ void DrawFrame(Ui& ui) {
                 ui.sel = 0;
                 ui.focusPending = true;
                 ui.modsLoaded = false;
-                if (g_modsPage == 1 && g_store.mods.empty()) {
+                if (g_modsPage == 1 && StoreListEmpty()) {
                     StoreLoad(ui, 1, false);
                 }
             }
@@ -4320,12 +4500,18 @@ bool SwitchRunLauncher() {
     // is up while Retro Rewind starts instead of a black screen.
     if (FileExists(kSkipLauncherFlag)) {
         std::remove(kSkipLauncherFlag);
-        if (RuntimeProduct::IsRetroRewind() && ui.dataState == DataState::Ready && ui.retroRewindPack) {
+        if (RuntimeProduct::IsRetroRewind() && ui.dataState == DataState::Ready && ui.retroRewindPack &&
+            !RetroPackOutdated(ui)) {
             ui.starting = true;
         }
     }
 
     g_ui = &ui;
+    SwitchImages::Configure(RuntimeConfigFile::ApplicationDataDirectory() / "cacert.pem", [] {
+        if (g_ui != nullptr) {
+            OpenRetroNetwork(*g_ui, false);
+        }
+    });
     g_in = PadInput{};
     g_in.armedAt = Clock::now() + std::chrono::milliseconds(600);
     // ImGui's own gamepad navigation (and its window switcher on X) stays off while the launcher
@@ -4371,6 +4557,7 @@ bool SwitchRunLauncher() {
     ui.retroJob.reset();
     StopOnlineWorkers();
     StopStoreWorkers();
+    SwitchImages::Stop();
     // Workers are joined above, so no thread is inside a socket. Close the sessions properly before the
     // loader gets the heap back: leaving them open made the loader map over memory the socket service
     // still held (bsdsocket aborted and the console crashed), seen after quitting with the network used.

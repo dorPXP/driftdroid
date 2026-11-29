@@ -112,6 +112,8 @@ void SaveOrder(const std::vector<Mod>& mods) {
 bool Delete(const Mod& mod) {
     std::error_code ec;
     fs::remove_all(mod.path, ec);
+    // The downloaded archive too, or the launcher finds a zip without a folder and unpacks the mod again.
+    fs::remove(mod.path + ".zip", ec);
     return !fs::exists(mod.path, ec);
 }
 

@@ -11,6 +11,7 @@ The static recompilation project DriftDroid is built on.
 
 | Change | Author | Source |
 |---|---|---|
+| A thread switch that starts from an interrupt callback's register copy no longer overwrites the interrupted thread's registers (rewritten for this fork's fiber manager, from the same approach in this commit) | patchzyy | [fba77bfc](https://github.com/patchzyy/Wiicompiled/commit/fba77bfc) |
 | Sky Station crash: unused constant-color selections read as zero instead of stopping the game | patchzyy | [#303](https://github.com/patchzyy/Wiicompiled/pull/303) |
 | Wait for the GPU before releasing the screen surface (not on Switch, which has no surface release) | patchzyy | [#308](https://github.com/patchzyy/Wiicompiled/pull/308) |
 | Only trust relocated module pointers when finding mod functions | patchzyy | [#321](https://github.com/patchzyy/Wiicompiled/pull/321) |
@@ -37,6 +38,9 @@ The iOS and Android sibling port by Chris Sotraidis.
 | Adreno vertex repack works one attribute at a time | Chris Sotraidis | runtime [ac118be0](https://github.com/chrissotraidis/wiicompiled/commit/ac118be0), the repack loop only |
 | The phone vibrates for player one when their controller has no motor | Chris Sotraidis | runtime [12449f78](https://github.com/chrissotraidis/wiicompiled/commit/12449f78), app `KartPadDeviceRumble.kt` (KartPad 0.8.4) |
 | Vibration strength, 0 to 200% | Chris Sotraidis | runtime [2316f7f6](https://github.com/chrissotraidis/wiicompiled/commit/2316f7f6) (KartPad 0.8.5) |
+| Textures from earlier courses are released instead of staying in memory until restart | Chris Sotraidis | runtime [4fed45aa](https://github.com/chrissotraidis/wiicompiled/commit/4fed45aa) (KartPad 0.8.9) |
+| Android is told how long each frame really took, helper threads included, so it does not keep the processor slow | Chris Sotraidis | runtime [5c195c46](https://github.com/chrissotraidis/wiicompiled/commit/5c195c46) (KartPad 0.8.7) |
+| A game thread whose entry function returns leaves through the game's thread exit, and its stack is freed instead of leaked | Chris Sotraidis | runtime [2a770bb2](https://github.com/chrissotraidis/wiicompiled/commit/2a770bb2) |
 
 KartPad's vibration code goes through its Classic Controller path. Here it is rewritten for the
 GameCube pad path DriftDroid uses (aurora `pad.cpp` and `DeviceRumble.kt`). The behaviour follows

@@ -990,8 +990,15 @@ bool initialize(AuroraBackend auroraBackend) {
   };
   create_copy_pipeline();
 #ifdef __SWITCH__
+  // Bring-up diagnostics (21 tests, each compiling shaders and reading back): only when asked for with a flag file,
+  // not on every start.
   if (g_backendType == wgpu::BackendType::Deko3d) {
-    run_deko3d_selftest();
+    std::error_code selftestEc;
+    if (std::filesystem::exists(
+            std::filesystem::path{reinterpret_cast<const char8_t*>(g_config.cachePath)} / "deko3d_selftest.flag",
+            selftestEc)) {
+      run_deko3d_selftest();
+    }
   }
 #endif
   {

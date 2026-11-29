@@ -343,6 +343,28 @@ extern "C" void __libnx_exception_handler(ThreadExceptionDump* ctx) {
         }
         fp = next;
     }
+    // The game's own registers and the last thread switches: the host registers above say little
+    // about which guest pointer was wrong.
+    if (const CpuContext* guest = TryGetCpuContext()) {
+        SwitchCrashWrite("[switch-crash] guest registers (%s) lr=%08x thread=%08x\n",
+                         guest == &GetPersistentCpuContext() ? "thread file" : "callback copy", guest->lr,
+                         Fiber::GuestFiberManager::GetCurrentGuestThread());
+        for (int reg = 0; reg < 32; reg += 4) {
+            SwitchCrashWrite("[switch-crash] r%02d %08x %08x %08x %08x\n", reg, guest->gpr[reg], guest->gpr[reg + 1],
+                             guest->gpr[reg + 2], guest->gpr[reg + 3]);
+        }
+    }
+    for (uint32_t age = 0; age < 24; ++age) {
+        uint32_t from = 0;
+        uint32_t to = 0;
+        bool fromCallbackCopy = false;
+        const uint32_t number = Fiber::RecentSwitch(age, from, to, fromCallbackCopy);
+        if (number == 0) {
+            break;
+        }
+        SwitchCrashWrite("[switch-crash] switch %u: %08x -> %08x%s\n", number, from, to,
+                         fromCallbackCopy ? " (from a callback copy)" : "");
+    }
     SwitchCrashWrite("[switch-crash] end\n");
     // hbloader unmaps this module's code while the crashing thread's siblings are still live, so
     // returning (or exiting normally) faults again inside the unmapped text. Leave immediately.
@@ -1825,8 +1847,14 @@ void RuntimeAuroraLogCallback(AuroraLogLevel level, const char* module,
                               const char* message, unsigned int len) {
     const std::string_view moduleView = module != nullptr ? std::string_view(module) : std::string_view{};
     const std::string_view messageView = message != nullptr ? std::string_view(message, len) : std::string_view{};
-    std::cerr << "[aurora] [" << static_cast<int>(level) << "] [" << moduleView << "] "
-              << messageView << std::endl;
+    // One write per line: stderr is unbuffered (on the Switch it is a file on the SD card), and a line sent in six
+    // pieces was both slow and interleaved with other threads' lines.
+    std::string line;
+    line.reserve(moduleView.size() + messageView.size() + 24);
+    line.append("[aurora] [").append(std::to_string(static_cast<int>(level))).append("] [");
+    line.append(moduleView).append("] ").append(messageView).push_back('\n');
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fflush(stderr);
     if (level == LOG_FATAL) {
         ShowRuntimeFatalPopup("Aurora reported a fatal renderer error", messageView);
     }

@@ -19,6 +19,7 @@
 
 bool OS_HLE_InterruptsEnabled() noexcept;
 extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
+extern "C" void OSExitThread_HLE_801aa0f0(CpuContext* ctx); // hle/os/os_thread.cpp
 
 namespace Fiber {
 
@@ -42,6 +43,44 @@ uint32_t GuestFiberManager::s_currentGuestThread = 0;
 bool GuestFiberManager::s_initialized = false;
 thread_local CpuContext* GuestFiberManager::s_cpuContext = nullptr;
 
+namespace {
+// The last guest thread switches, for the crash report. Only the guest thread writes them.
+struct SwitchRecord {
+    uint32_t from;
+    uint32_t to;
+    uint32_t fromCallbackCopy;
+};
+constexpr uint32_t kSwitchHistory = 24;
+SwitchRecord g_switchHistory[kSwitchHistory]{};
+uint32_t g_switchCount = 0;
+uint32_t g_callbackCopySwitches = 0;
+
+void NoteSwitch(uint32_t from, uint32_t to, bool fromCallbackCopy) {
+    g_switchHistory[g_switchCount++ % kSwitchHistory] = {from, to, fromCallbackCopy ? 1u : 0u};
+    if (!fromCallbackCopy) {
+        return;
+    }
+    // The first few, then every 256th: enough to show in a log that this path was taken.
+    ++g_callbackCopySwitches;
+    if (g_callbackCopySwitches <= 8 || (g_callbackCopySwitches & 0xFFu) == 0) {
+        RT_LOG(RT_TAG_OS) << "thread switch from a callback's register copy #" << g_callbackCopySwitches
+                          << " 0x" << std::hex << from << " -> 0x" << to << std::dec << std::endl;
+    }
+}
+} // namespace
+
+uint32_t RecentSwitch(uint32_t age, uint32_t& from, uint32_t& to, bool& fromCallbackCopy) noexcept {
+    if (age >= kSwitchHistory || age >= g_switchCount) {
+        return 0;
+    }
+    const uint32_t number = g_switchCount - age;
+    const SwitchRecord& record = g_switchHistory[(number - 1) % kSwitchHistory];
+    from = record.from;
+    to = record.to;
+    fromCallbackCopy = record.fromCallbackCopy != 0;
+    return number;
+}
+
 void GuestFiberManager::PurgePendingFibers() {
     std::vector<void*> toDelete;
     {
@@ -50,19 +89,26 @@ void GuestFiberManager::PurgePendingFibers() {
     }
 #if defined(_WIN32)
     const void* current = GetCurrentFiber();
-    for (void* f : toDelete) {
-        if (f && f != current) {
-            DeleteFiber(f);
-        }
-    }
 #else
     const void* current = co_active();
-    for (void* f : toDelete) {
-        if (f && f != current) {
-            co_delete(static_cast<cothread_t>(f));
-        }
-    }
 #endif
+    for (void* f : toDelete) {
+        if (!f) {
+            continue;
+        }
+        if (f == current) {
+            // An exiting thread purges on its own stack on its way out. Keep it for a later
+            // purge; dropping it here leaked the whole stack of every thread that exited.
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_fibersPendingDelete.push_back(f);
+            continue;
+        }
+#if defined(_WIN32)
+        DeleteFiber(f);
+#else
+        co_delete(static_cast<cothread_t>(f));
+#endif
+    }
 }
 
 // Global VI retrace counter
@@ -445,6 +491,20 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
     if (cpu) {
         callerContext = *cpu;
     }
+
+    // Every guest thread runs on one register file. A timer, audio or retrace callback gets a
+    // private copy of the interrupted thread's registers instead, and the scheduler can still be
+    // asked to switch while that copy is what it was handed. The shared file then belongs to the
+    // thread being switched to, so keep the interrupted thread's registers here and put them back
+    // when it resumes; before, it came back to another thread's r14-r31 (Retro Rewind online
+    // crashed in MiiHeadsModel::Init with its object pointer replaced). Same approach as
+    // WiiCompiled's fba77bfc.
+    CpuContext* const threadFile = &GetPersistentCpuContext();
+    const bool fromCallbackCopy = cpu != nullptr && cpu != threadFile;
+    CpuContext interruptedFile{};
+    if (fromCallbackCopy) {
+        interruptedFile = *threadFile;
+    }
     
     {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -485,8 +545,9 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
         }
     }
     
-    // Store CPU context pointer for the target fiber to use
-    s_cpuContext = cpu;
+    // Store CPU context pointer for the target fiber to use. A thread that has never run starts on
+    // this, so it must be the shared file, never a callback's temporary copy.
+    s_cpuContext = cpu != nullptr ? threadFile : nullptr;
     
     // Check if we're already on the target fiber (e.g., switching to main thread
     // when we're already on the scheduler fiber)
@@ -504,12 +565,14 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
     }
 
     if (cpu && haveTargetContext) {
-        *cpu = targetContext;
+        *threadFile = targetContext;
         // FPSCR travels with the guest-thread context, and its NI bit is
         // modeled through the per-host-thread MXCSR; every context restore
         // must re-mirror it.
-        MkwApplyHostNiMode(cpu->fpscr);
+        MkwApplyHostNiMode(threadFile->fpscr);
     }
+
+    NoteSwitch(previousThread, guestThreadAddr, fromCallbackCopy);
 
     // The interrupt-enable state belongs to the guest thread (it lives in each thread's MSR on a
     // console), but the HLE keeps one flag for all of them. A thread that goes to sleep saves and
@@ -573,6 +636,10 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
             }
             s_currentGuestThread = 0;
         }
+    }
+
+    if (fromCallbackCopy) {
+        *threadFile = interruptedFile;
     }
 }
 
@@ -756,16 +823,29 @@ void GuestFiberManager::FiberProc(void* param)
                   << " not found in registry!" << std::dec << std::endl;
     }
     
-    // Thread entry functions normally return into OSExitThread on hardware.
-    // Our host fiber call boundary observes the return directly, so complete the
-    // guest OSThread lifecycle here before handing control back to the scheduler.
+    // On hardware a thread's entry function returns into OSExitThread, so take the same exit: it
+    // publishes the return value, releases the thread's mutexes, wakes its joiners and lets the
+    // scheduler choose who runs next. It comes back only if the scheduler could not switch away;
+    // the clean-up below then hands control to the scheduler fiber. That used to be the only way:
+    // it resumed the main thread even while it was parked, with no running thread recorded, so
+    // the main thread's registers were not saved on its next switch. From KartPad's 2a770bb2.
+    bool isRunningThread = false;
+    try {
+        isRunningThread = Memory::Read32(kOSRunningContextAddr) == guestThreadAddr;
+    } catch (const Memory::AccessViolation&) {
+        isRunningThread = false;
+    }
+    if (isRunningThread) {
+        OSExitThread_HLE_801aa0f0(cpu);
+    }
 
     try {
         RemoveGuestThreadFromQueue(guestThreadAddr);
         const uint16_t attributes = Memory::Read16(guestThreadAddr + kThreadAttrOffset);
         const bool detached = (attributes & 1u) != 0;
         const uint16_t finalState = detached ? 0u : static_cast<uint16_t>(ThreadState::MORIBUND);
-        if (!detached) {
+        if (!detached && !isRunningThread) {
+            // (OSExitThread has already published the entry function's return value.)
             Memory::Write32(guestThreadAddr + kThreadExitValueOffset, 0);
         }
         Memory::Write16(guestThreadAddr + kThreadStateOffset, finalState);

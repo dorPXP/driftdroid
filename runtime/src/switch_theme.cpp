@@ -614,6 +614,24 @@ bool SaveFile(const char* path) {
     return static_cast<bool>(out);
 }
 
+bool DecodeImage(const unsigned char* bytes, size_t size, int64_t maxPixels, std::vector<unsigned char>* rgba, int* width, int* height) {
+    int w = 0, h = 0, comp = 0;
+    if (size == 0 || size > 0x7FFFFFFF ||
+        !stbi_info_from_memory(bytes, static_cast<int>(size), &w, &h, &comp) || w <= 0 || h <= 0 ||
+        static_cast<int64_t>(w) * h > maxPixels) {
+        return false;
+    }
+    unsigned char* src = stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &comp, 4);
+    if (src == nullptr) {
+        return false;
+    }
+    rgba->assign(src, src + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    stbi_image_free(src);
+    *width = w;
+    *height = h;
+    return true;
+}
+
 bool LoadBackgroundPixels(const std::string& themeFile, std::vector<unsigned char>* rgba, int* width, int* height) {
     if (themeFile.empty()) {
         return false;

@@ -29,6 +29,9 @@ object TouchInputBridge {
     const val AXIS_LEFT_X = 0
     const val AXIS_LEFT_Y = 1
 
+    /** Who has the left stick's X axis: the on-screen stick or tilt steering. */
+    internal val steering = SteeringMix()
+
     @JvmStatic
     external fun nativeSetTouchButton(button: Int, pressed: Boolean)
 

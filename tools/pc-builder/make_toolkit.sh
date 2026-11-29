@@ -15,7 +15,7 @@ RID="$1"; OUT="$2"; shift 2
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # SWITCH_NRO_ASSETS: folder with icon.jpg, app.nacp, app-retrorewind.nacp and romfs/ (Switch only).
 NDK_BIN="${NDK_BIN:-$HOME/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin}"
-VERSION="1.4.0"
+VERSION="1.4.1"
 
 rm -rf "$OUT"
 TK="$OUT/toolkit"

@@ -3,6 +3,7 @@
 #if defined(__SWITCH__) || defined(RR_DOWNLOAD_TEST_MAIN)
 
 #include "retro_rewind_download.h"
+#include "retro_update_plan.h"
 
 #include <cryptopp/crc.h>
 #include <cryptopp/sha.h>
@@ -29,20 +30,25 @@
 
 namespace fs = std::filesystem;
 
+// Defined only in DriftDroid Builder builds made for a Retro Rewind newer than this file knows: the
+// update archives after the newest one in kUpdates, oldest first. The builder reads each archive's
+// file table on the PC and pins its size and SHA-256 here, so the console checks them like its own.
+extern "C" __attribute__((weak)) const RetroRewindDownload::Release* RuntimeExtraRetroReleases(unsigned* count);
+
 namespace RetroRewindDownload {
 namespace {
 
-// Retro Rewind 6.13.4 as published on the project's own update server: the full archive, for a
+// Retro Rewind 6.13.5 as published on the project's own update server: the full archive, for a
 // fresh install. The same Code.pul the Android app pins in RetroRewindRelease.kt.
 constexpr Release kRelease{
-    .version = "6.13.4",
+    .version = "6.13.5",
     .host = "cdn.update.rwfc.net",
-    .path = "/RetroRewind/zip/6.13.4-full.zip",
-    .archiveBytes = 1939356115ull,
-    .tableOffset = 1938850140ull,
+    .path = "/RetroRewind/zip/6.13.5-full.zip",
+    .archiveBytes = 1939393404ull,
+    .tableOffset = 1938887429ull,
     .tableBytes = 505953u,
-    .tableSha256 = "75ecd8e0c502203f36c5ed627d22ad42669caef2659080f8433ffdd40df17858",
-    .codePulSha256 = "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640",
+    .tableSha256 = "027e800c7ebb14c0ebead1105d643839f67c246ec69058637f306f56d4902629",
+    .codePulSha256 = "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d",
     .unpackedBytes = 2205000000ull,
 };
 
@@ -74,6 +80,18 @@ constexpr Release kUpdates[] = {
         .codePulSha256 = "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640",
         .unpackedBytes = 5000000ull,
     },
+    {
+        // Game code, the race and menu asset archives and other changed files (109 entries).
+        .version = "6.13.5",
+        .host = "cdn.update.rwfc.net",
+        .path = "/RetroRewind/zip/6.13.5.zip",
+        .archiveBytes = 15392993ull,
+        .tableOffset = 15380003ull,
+        .tableBytes = 12968u,
+        .tableSha256 = "7f0446b404616b2dffde5f47b9f0ccc38a3201f85ea9b9599d4ad5fb12849264",
+        .codePulSha256 = "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d",
+        .unpackedBytes = 25000000ull,
+    },
 };
 constexpr size_t kUpdateCount = sizeof(kUpdates) / sizeof(kUpdates[0]);
 // The installed pack each update applies to: its version (null = any) and game code. 6.13.1 shares
@@ -84,8 +102,9 @@ constexpr struct {
 } kUpdateFrom[kUpdateCount] = {
     {"6.13.1", "7471e1d2f61c11ab0de6544728406ee1359a4eab736b2dc6a73b741f69e7b4a3"},
     {nullptr, "58f4ac46afdeda4d57aacab361b381ccd95f08c3dbb2779e6e5760b48b1df036"},
+    {nullptr, "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640"},
 };
-constexpr const char* kLatestVersion = "6.13.4";
+constexpr const char* kLatestVersion = "6.13.5";
 
 constexpr char kPackPrefix[] = "RetroRewind6/";
 constexpr char kStateFile[] = ".download_state";
@@ -460,8 +479,30 @@ std::string CodePulSha256(const fs::path& pack) {
     return Hex(digest, sizeof(digest));
 }
 
+// Every update this build can apply, oldest first: its own, then a Builder build's later ones.
+const std::vector<const Release*>& Updates() {
+    static const std::vector<const Release*> all = [] {
+        std::vector<const Release*> list;
+        for (const Release& update : kUpdates) {
+            list.push_back(&update);
+        }
+        if (RuntimeExtraRetroReleases != nullptr) {
+            unsigned count = 0;
+            const Release* extra = RuntimeExtraRetroReleases(&count);
+            for (unsigned i = 0; i < count; ++i) {
+                list.push_back(&extra[i]);
+            }
+        }
+        return list;
+    }();
+    return all;
+}
+
+// The release a finished download leaves installed.
+const Release& Latest() { return *Updates().back(); }
+
 // True when `pack`/Binaries/Code.pul is the one this build has native code for.
-bool HasPinnedCode(const fs::path& pack) { return CodePulSha256(pack) == kRelease.codePulSha256; }
+bool HasLatestCode(const fs::path& pack) { return CodePulSha256(pack) == Latest().codePulSha256; }
 
 std::string PackVersion(const fs::path& pack) {
     char text[32] = {};
@@ -481,9 +522,19 @@ std::string PackVersion(const fs::path& pack) {
 
 const Release& PinnedRelease() { return kRelease; }
 
-const char* PinnedVersion() { return kLatestVersion; }
+std::string InstalledCodeSha256(const fs::path& pack) { return CodePulSha256(pack); }
 
-uint64_t RequiredFreeBytes() { return kRelease.unpackedBytes + (250ull << 20); }
+const char* LatestCodeSha256() { return Latest().codePulSha256; }
+
+const char* PinnedVersion() { return Latest().version; }
+
+uint64_t RequiredFreeBytes() {
+    uint64_t bytes = kRelease.unpackedBytes + (250ull << 20);
+    for (size_t i = kUpdateCount; i < Updates().size(); ++i) {
+        bytes += Updates()[i]->unpackedBytes;
+    }
+    return bytes;
+}
 
 Job::~Job() {
     Cancel();
@@ -532,29 +583,33 @@ void Job::Run() {
     partial += ".partial";
     std::error_code ec;
     // An installed pack gets only the updates after its own game code, unpacked straight over it,
-    // instead of the whole 1.9 GB again: one that already holds this build's game code and is only
-    // behind (or was interrupted) gets the newest update, an older one every update from its own.
-    // A pack already at the newest version is downloaded afresh: that is what asking again means.
-    std::vector<const Release*> stages{&kRelease};
-    if (!fs::exists(partial, ec)) {
-        const std::string installedCode = CodePulSha256(target_);
-        const std::string installedVersion = PackVersion(target_);
-        if (installedCode == kRelease.codePulSha256) {
-            if (installedVersion != kLatestVersion || fs::exists(target_ / kStateFile, ec)) {
-                stages = {&kUpdates[kUpdateCount - 1]};
-            }
+    // instead of the whole 1.9 GB again (retro_update_plan.h decides which). A full download is
+    // followed by any updates newer than the full archive.
+    const std::vector<const Release*>& updates = Updates();
+    std::vector<RetroUpdate> steps;
+    for (size_t i = 0; i < updates.size(); ++i) {
+        RetroUpdate step;
+        step.version = updates[i]->version;
+        step.codeSha = updates[i]->codePulSha256;
+        if (i < kUpdateCount) {
+            step.fromVersion = kUpdateFrom[i].version != nullptr ? kUpdateFrom[i].version : "";
+            step.fromCodeSha = kUpdateFrom[i].codePulSha256;
         } else {
-            for (size_t i = 0; i < kUpdateCount; ++i) {
-                if (installedCode == kUpdateFrom[i].codePulSha256 &&
-                    (kUpdateFrom[i].version == nullptr || installedVersion == kUpdateFrom[i].version)) {
-                    stages.clear();
-                    for (size_t k = i; k < kUpdateCount; ++k) {
-                        stages.push_back(&kUpdates[k]);
-                    }
-                    break;
-                }
-            }
+            step.fromCodeSha = updates[i - 1]->codePulSha256;
         }
+        steps.push_back(step);
+    }
+    const std::string installedCode = CodePulSha256(target_);
+    const std::string installedVersion = PackVersion(target_);
+    // The full archive already holds the first kUpdateCount updates.
+    const RetroUpdatePlan plan = PlanRetroUpdate(steps, kUpdateCount, installedCode, installedVersion,
+                                                 fs::exists(partial, ec), fs::exists(target_ / kStateFile, ec));
+    std::vector<const Release*> stages;
+    if (plan.fullArchive) {
+        stages.push_back(&kRelease);
+    }
+    for (size_t i = plan.firstUpdate; i < updates.size(); ++i) {
+        stages.push_back(updates[i]);
     }
     const bool updateOnly = stages.front() != &kRelease;
     const fs::path work = updateOnly ? target_ : partial;
@@ -834,7 +889,7 @@ void Job::Run() {
     }  // each archive
 
     // 4. The pack must be the one this build has code for, then it goes live.
-    if (!HasPinnedCode(work)) {
+    if (!HasLatestCode(work)) {
         error_ = kErrChanged;
         return;
     }
@@ -842,7 +897,7 @@ void Job::Run() {
     // The archives' own version.txt lags behind (6.13.3's says "6.13.2"); record what was installed
     // so the launcher does not keep offering the same update.
     if (FILE* version = std::fopen((work / "version.txt").string().c_str(), "wb")) {
-        std::fputs(kLatestVersion, version);
+        std::fputs(Latest().version, version);
         std::fclose(version);
     }
     if (updateOnly) {

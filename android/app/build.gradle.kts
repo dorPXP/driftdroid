@@ -12,8 +12,8 @@ android {
         applicationId = "com.driftdroid.android"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.4.0"
+        versionCode = 8
+        versionName = "1.4.1"
 
         ndk {
             abiFilters += "arm64-v8a"

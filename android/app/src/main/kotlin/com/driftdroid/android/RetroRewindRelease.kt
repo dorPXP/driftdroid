@@ -4,7 +4,7 @@ package com.driftdroid.android
  * One pinned, known-good Retro Rewind release, fetched straight from the same official
  * update.rwfc.net/cdn.update.rwfc.net infrastructure this app's own WFC payload URL already talks
  * to (see projects/mkwii/recomp.yml's retro_wfc_payload) - not a third-party mirror. Values
- * (archive URL, exact byte size, SHA-256) are the real 6.13.4 full archive as published by that
+ * (archive URL, exact byte size, SHA-256) are the real 6.13.5 full archive as published by that
  * service (the installer writes the catalog's version over its version.txt);
  * every download is verified against ARCHIVE_BYTES/ARCHIVE_SHA256 before it's
  * accepted, so a corrupted or unexpectedly-changed download fails closed instead of silently
@@ -14,14 +14,14 @@ package com.driftdroid.android
  * (offline, or the service is down). The app normally discovers releases from that catalog
  * instead - see RetroRewindCatalog - and only what it can actually run is offered, decided by
  * [SUPPORTED_CODE_PUL_SHA256]. Bumping this means re-translating/re-validating our own
- * statically-recompiled Code.pul support (see generated/build_shards - re-translated for 6.13.4
- * on 2026-10-21).
+ * statically-recompiled Code.pul support (see generated/build_shards - re-translated for 6.13.5
+ * on 2026-11-08).
  */
 internal object RetroRewindRelease {
-    const val VERSION = "6.13.4"
-    const val ARCHIVE_URL = "https://cdn.update.rwfc.net/RetroRewind/zip/6.13.4-full.zip"
-    const val ARCHIVE_BYTES = 1939356115L
-    const val ARCHIVE_SHA256 = "586b929de36018e5fc3f7ee73b0aba407730d38470d7a54b8a455dca14be7002"
+    const val VERSION = "6.13.5"
+    const val ARCHIVE_URL = "https://cdn.update.rwfc.net/RetroRewind/zip/6.13.5-full.zip"
+    const val ARCHIVE_BYTES = 1939393404L
+    const val ARCHIVE_SHA256 = "64d433a7e4d56bb420e2c2eb8221fa13a263e850f578f2960b1ad0a4af529c51"
 
     /**
      * The Binaries/Code.pul build(s) this app has native code for.
@@ -43,12 +43,12 @@ internal object RetroRewindRelease {
      * also patches the base game in 69 places 6.12.8's did not, so 6.12.8 cannot run on this
      * build.
      *
-     * 6.13.4 ("11f700...") read from the live 6.13.4 delta archive (Code.pul + version.txt only)
-     * on update.rwfc.net, 2026-10-21.
+     * 6.13.5 ("d68778...") read from the live 6.13.5 delta archive on update.rwfc.net, 2026-11-08
+     * (6.13.4 was "11f700...", 2026-10-21).
      */
     val SUPPORTED_CODE_PUL_SHA256 =
         setOf(
-            "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640", // 6.13.4
+            "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d", // 6.13.5
         )
 
     /**
@@ -62,9 +62,10 @@ internal object RetroRewindRelease {
             "6.13.0" to "7471e1d2f61c11ab0de6544728406ee1359a4eab736b2dc6a73b741f69e7b4a3",
             "6.13.3" to "58f4ac46afdeda4d57aacab361b381ccd95f08c3dbb2779e6e5760b48b1df036",
             "6.13.4" to "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640",
+            "6.13.5" to "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d",
         )
 
     /** The build [VERSION] itself ships - the fallback when the network is unavailable and the
      * live catalog can't be consulted. */
-    const val CODE_PUL_SHA256 = "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640"
+    const val CODE_PUL_SHA256 = "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d"
 }

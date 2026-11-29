@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using System.Text;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 
@@ -17,7 +20,7 @@ public sealed record BuildResult(string? AndroidPack, List<string> SwitchFiles, 
 /// </summary>
 public static class Builder
 {
-    public const string Version = "1.4.0";
+    public const string Version = "1.4.1";
 
     public static string BaseDir => AppContext.BaseDirectory;
     public static string ToolkitDir => Path.Combine(BaseDir, "toolkit");
@@ -172,7 +175,9 @@ public static class Builder
         {
             Log.Step(Stage.Switch, $"{++number}. Building for Switch (30-90 minutes)");
             var dkp = Toolchains.Switch();
-            nros = BuildSwitch(repo, Path.Combine(WorkDir, "switch"), dkp, jobs, request.RetroRewind);
+            var laterUpdates = await LaterConsoleUpdatesAsync(repo, retroRewind);
+            nros = BuildSwitch(repo, Path.Combine(WorkDir, "switch"), dkp, jobs, request.RetroRewind, retroRewind.Sha256,
+                laterUpdates);
             Log.Info("\nSwitch files ready:\n  " + string.Join("\n  ", nros));
         }
 
@@ -261,8 +266,75 @@ public static class Builder
         return pack;
     }
 
-    private static List<string> BuildSwitch(string repo, string dir, string dkp, int jobs, bool retroRewind)
+    /// <summary>The Retro Rewind updates this Switch build is made for that its prebuilt downloader
+    /// does not know: those after the release it was shipped with. With them the console can
+    /// fetch the matching files itself. If they cannot be described, the build goes on and the
+    /// launcher asks for that release's files to be copied by hand.</summary>
+    private static async Task<List<RetroRewindSource.ConsoleUpdate>> LaterConsoleUpdatesAsync(string repo,
+        RetroRewindSource.Code built)
     {
+        var downloader = File.ReadAllText(Path.Combine(repo, "runtime", "src", "retro_rewind_download.cpp"));
+        var version = Regex.Match(downloader, "kLatestVersion = \"([0-9.]+)\"");
+        var code = Regex.Match(downloader, "\\.codePulSha256 = \"([0-9a-f]{64})\"");
+        if (!version.Success || !code.Success)
+        {
+            throw new BuildException("The toolkit's Retro Rewind downloader has no release written in it.");
+        }
+        if (System.Version.Parse(built.Version) <= System.Version.Parse(version.Groups[1].Value))
+        {
+            return new List<RetroRewindSource.ConsoleUpdate>();
+        }
+        try
+        {
+            var updates = await RetroRewindSource.ConsoleUpdatesAsync(version.Groups[1].Value, code.Groups[1].Value,
+                built.Version);
+            Log.Info($"  the Switch will be able to download Retro Rewind {built.Version} ({updates.Count} update(s) after {version.Groups[1].Value})");
+            return updates;
+        }
+        catch (BuildException e)
+        {
+            Log.Info($"  note: the Switch will not be able to download Retro Rewind {built.Version} itself ({e.Message}). Copy that release's RetroRewind6 folder to the SD card.");
+            return new List<RetroRewindSource.ConsoleUpdate>();
+        }
+    }
+
+    /// <summary>Puts the SHA-256 of the Code.pul just translated into both Switch programs, so
+    /// their launcher only starts Retro Rewind with that release's files on the SD card
+    /// (runtime/include/retro_pack_state.h), and the later releases their downloader needs to
+    /// know about. One copy per program's own code folder: the shared library is not linked
+    /// whole, and each program links only its own of these two. Empty on other platforms, which
+    /// also compile whatever is in these folders.</summary>
+    private static void WriteRetroCodeIdentity(string repo, string codeSha256,
+        List<RetroRewindSource.ConsoleUpdate> laterUpdates)
+    {
+        var source = new StringBuilder();
+        source.Append("// Written by DriftDroid Builder.\n#if defined(__SWITCH__)\n#include \"retro_rewind_download.h\"\n");
+        source.Append($"extern \"C\" const char* RuntimeBuiltRetroCodeSha256() {{ return \"{codeSha256}\"; }}\n");
+        if (laterUpdates.Count > 0)
+        {
+            source.Append("static const RetroRewindDownload::Release kLaterReleases[] = {\n");
+            foreach (var u in laterUpdates)
+            {
+                source.Append(CultureInfo.InvariantCulture,
+                    $"    {{\"{u.Version}\", \"{u.Host}\", \"{u.Path}\", {u.ArchiveBytes}ull, {u.TableOffset}ull, {u.TableBytes}u,\n     \"{u.TableSha256}\",\n     \"{u.CodeSha256}\", {u.UnpackedBytes}ull}},\n");
+            }
+            source.Append("};\n");
+            source.Append("extern \"C\" const RetroRewindDownload::Release* RuntimeExtraRetroReleases(unsigned* count) {\n");
+            source.Append($"    *count = {laterUpdates.Count}u;\n    return kLaterReleases;\n}}\n");
+        }
+        source.Append("#endif\n");
+        foreach (var folder in new[] { "base_portable_sensitive", "retro_portable_sensitive" })
+        {
+            var dir = Path.Combine(repo, "generated", "build_shards", folder);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "retro_code_identity.cpp"), source.ToString());
+        }
+    }
+
+    private static List<string> BuildSwitch(string repo, string dir, string dkp, int jobs, bool retroRewind,
+        string retroCodeSha256, List<RetroRewindSource.ConsoleUpdate> laterUpdates)
+    {
+        WriteRetroCodeIdentity(repo, retroCodeSha256, laterUpdates);
         Log.Info("  copying the prebuilt parts...");
         Files.CopyDirectory(Path.Combine(ToolkitDir, "switch", "prebuilt"), dir);
         var plan = BuildPlan.Load(Path.Combine(ToolkitDir, "switch", "plan.json"));

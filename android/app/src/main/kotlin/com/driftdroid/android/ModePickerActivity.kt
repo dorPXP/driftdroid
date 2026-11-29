@@ -132,6 +132,7 @@ class ModePickerActivity : Activity(), SheetThemed {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GamePack.refreshSupportedCode(this)
         // Portrait on phones, landscape on tablets and handhelds, or the player's choice. When this
         // turns the screen, Android starts the Activity again the right way up straight away.
         requestedOrientation = LauncherOrientation.requested(this)
@@ -598,10 +599,9 @@ class ModePickerActivity : Activity(), SheetThemed {
             REQUEST_CODE_CREATE_DOCUMENT -> pendingCreate.also { pendingCreate = null }?.invoke(uri)
             REQUEST_CODE_PICK_RETRO_REWIND_FOLDER -> handleFolderPicked(data?.data)
             REQUEST_CODE_PICK_RETRO_REWIND_ZIP -> handleZipPicked(data?.data)
-            SaveData.REQUEST_CODE_EXPORT -> SaveData.onExportDestinationPicked(this, data?.data)
-            SaveData.REQUEST_CODE_IMPORT -> SaveData.onImportSourcePicked(this, data?.data)
             GpuDriverSettings.REQUEST_CODE_PICK_ZIP -> GpuDriverSettings.onZipPicked(this, data?.data)
             IconSettings.REQUEST_CODE_PICK_IMAGE -> IconSettings.onImagePicked(this, data?.data)
+            else -> SaveData.decodeRequest(requestCode)?.let { SaveData.onPicked(this, it, data?.data) }
         }
     }
 

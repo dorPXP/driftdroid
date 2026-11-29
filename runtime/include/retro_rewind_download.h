@@ -36,9 +36,16 @@ struct Release {
 
 const Release& PinnedRelease();
 
+// Binaries/Code.pul once everything this build can download is in: the pinned release's, or that
+// of the newest release a DriftDroid Builder build was made for.
+const char* LatestCodeSha256();
+
 // The version a finished download leaves installed: the pinned full archive plus the update the
 // job unpacks over it.
 const char* PinnedVersion();
+
+// SHA-256 of `pack`/Binaries/Code.pul as lower-case hex, empty when it cannot be read.
+std::string InstalledCodeSha256(const std::filesystem::path& pack);
 
 // Free space to ask for before starting: the unpacked pack plus working room.
 uint64_t RequiredFreeBytes();

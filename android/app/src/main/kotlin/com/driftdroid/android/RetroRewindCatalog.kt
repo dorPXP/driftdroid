@@ -149,8 +149,21 @@ internal object RetroRewindCatalog {
             DeltaVerdict.Failed(e.message ?: "couldn't check that release")
         }
 
-    fun isSupportedCodePul(sha256: String?): Boolean =
-        sha256 != null && RetroRewindRelease.SUPPORTED_CODE_PUL_SHA256.any { it.equals(sha256, ignoreCase = true) }
+    /**
+     * The Code.pul the imported game pack was built for (GamePack.refreshSupportedCode), or null
+     * when the game code inside the APK is the one in use. A pack made by DriftDroid Builder takes
+     * over the APK's code, so it also decides which Retro Rewind can run: that is what lets a new
+     * Retro Rewind be supported by a new pack alone, with no app update.
+     */
+    @Volatile
+    var gamePackCodePulSha256: String? = null
+
+    fun isSupportedCodePul(sha256: String?): Boolean {
+        if (sha256 == null) return false
+        val pack = gamePackCodePulSha256
+        return if (pack != null) pack.equals(sha256, ignoreCase = true)
+        else RetroRewindRelease.SUPPORTED_CODE_PUL_SHA256.any { it.equals(sha256, ignoreCase = true) }
+    }
 
     private fun verdictFor(codePulSha256: String): DeltaVerdict =
         if (isSupportedCodePul(codePulSha256)) DeltaVerdict.SupportedCodeChange else DeltaVerdict.UnsupportedCodeChange(codePulSha256)

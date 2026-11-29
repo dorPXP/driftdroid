@@ -22,8 +22,7 @@ import kotlin.math.sign
  * zone, and ramp-to-full-lock curve as KartPad's.
  *
  * Feeds the same virtual gamepad axis the touch stick already uses
- * (TouchInputBridge.AXIS_LEFT_X), mutually exclusive with it via
- * TouchControlsOverlay.setMotionSteeringActive.
+ * (TouchInputBridge.AXIS_LEFT_X); SteeringMix decides which of the two it follows.
  */
 internal class MotionSteering(context: Context) : SensorEventListener {
     private val applicationContext = context.applicationContext
@@ -132,7 +131,10 @@ internal class MotionSteering(context: Context) : SensorEventListener {
     /** The touch stick's axis, and the same value for a real controller that is player 1 (a Pro
      * Controller with the phone in a clip): that one never reads the touch axis. */
     private fun publish(steeringNow: Boolean, value: Float) {
-        TouchInputBridge.nativeSetTouchAxis(TouchInputBridge.AXIS_LEFT_X, value)
+        TouchInputBridge.nativeSetTouchAxis(
+            TouchInputBridge.AXIS_LEFT_X,
+            TouchInputBridge.steering.tiltChanged(steeringNow, value),
+        )
         TouchInputBridge.nativeSetMotionSteer(steeringNow, value)
     }
 

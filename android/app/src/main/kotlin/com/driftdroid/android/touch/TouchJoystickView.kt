@@ -33,6 +33,10 @@ class TouchJoystickView(context: Context) : View(context) {
         }
     var onEditEnd: ((moved: Boolean) -> Unit)? = null
 
+    /** When on, the stick stays where it is: steering is measured from its middle instead of from
+     * wherever the finger first lands (GitHub issue #39). Off keeps the drag-anywhere behaviour. */
+    var fixedCenter: Boolean = false
+
     private var active = false
     private var originX = 0f
     private var originY = 0f
@@ -97,23 +101,13 @@ class TouchJoystickView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 active = true
-                originX = event.x
-                originY = event.y
-                knobX = event.x
-                knobY = event.y
-                setAxes(0f, 0f)
-                invalidate()
+                originX = if (fixedCenter) width / 2f else event.x
+                originY = if (fixedCenter) height / 2f else event.y
+                moveKnob(event.x, event.y, maxRadius)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (active) {
-                    val dx = event.x - originX
-                    val dy = event.y - originY
-                    val distance = min(hypot(dx, dy), maxRadius)
-                    val angle = atan2(dy, dx)
-                    knobX = originX + cos(angle) * distance
-                    knobY = originY + sin(angle) * distance
-                    setAxes((knobX - originX) / maxRadius, (knobY - originY) / maxRadius)
-                    invalidate()
+                    moveKnob(event.x, event.y, maxRadius)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -125,8 +119,21 @@ class TouchJoystickView(context: Context) : View(context) {
         return true
     }
 
+    /** Puts the knob at the finger (held inside the base circle) and reports the steering. With a
+     * floating stick the first touch is the origin, so this reports 0,0 there, as before. */
+    private fun moveKnob(x: Float, y: Float, maxRadius: Float) {
+        val dx = x - originX
+        val dy = y - originY
+        val distance = min(hypot(dx, dy), maxRadius)
+        val angle = atan2(dy, dx)
+        knobX = originX + cos(angle) * distance
+        knobY = originY + sin(angle) * distance
+        setAxes((knobX - originX) / maxRadius, (knobY - originY) / maxRadius)
+        invalidate()
+    }
+
     private fun setAxes(axisX: Float, axisY: Float) {
-        TouchInputBridge.nativeSetTouchAxis(TouchInputBridge.AXIS_LEFT_X, axisX)
+        TouchInputBridge.nativeSetTouchAxis(TouchInputBridge.AXIS_LEFT_X, TouchInputBridge.steering.stickMoved(axisX))
         TouchInputBridge.nativeSetTouchAxis(TouchInputBridge.AXIS_LEFT_Y, axisY)
     }
 

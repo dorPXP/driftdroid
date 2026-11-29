@@ -19,7 +19,18 @@
 #include <cstdio>
 #include <iostream>
 #include <mutex>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <thread>
+#include <vector>
+
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 #include <aurora/aurora.h>
 
@@ -49,6 +60,88 @@ extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
 // aurora_begin_frame() before GX commands and aurora_end_frame() after.
 std::atomic_bool g_auroraFrameActive{false};
 std::atomic_bool g_auroraFrameHadWork{false};
+
+#if defined(__ANDROID__)
+namespace {
+// Wall time this thread spent in VI pacing sleeps; the hint subtracts it to get the frame's work.
+thread_local int64_t t_paceSleepNanos = 0;
+
+// Android Dynamic Performance Framework hint (API 33+), ported from KartPad (chrissotraidis/wiicompiled 5c195c46).
+// Declares the per-frame budget and reports each produced frame's wall-clock work (pacing sleeps excluded) so the OS
+// can raise clocks or move the threads to faster cores when frames run long. It only affects scheduling, never game
+// logic. Loaded dynamically because the app still supports older API levels.
+struct PerformanceHintApi {
+    using GetManager = void* (*)();
+    using CreateSession = void* (*)(void*, const int32_t*, size_t, int64_t);
+    using ReportActual = int (*)(void*, int64_t);
+    GetManager getManager = nullptr;
+    CreateSession createSession = nullptr;
+    ReportActual reportActual = nullptr;
+    void* session = nullptr;
+    bool attempted = false;
+    int64_t lastReportNanos = -1;
+};
+
+bool IsFrameHelperThreadName(const char* name) {
+    // Aurora's helper threads on the frame's critical path (aurora.cpp, gx/fifo.cpp).
+    for (const char* helper : {"FrameWorker", "Presenter", "GxWorker"}) {
+        if (std::strncmp(name, helper, std::strlen(helper)) == 0) return true;
+    }
+    return false;
+}
+
+void ReportGameThreadFrameWork(uint64_t intervalNanos) {
+    static PerformanceHintApi api;
+    if (!api.attempted) {
+        api.attempted = true;
+        if (void* library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL)) {
+            api.getManager = reinterpret_cast<PerformanceHintApi::GetManager>(
+                dlsym(library, "APerformanceHint_getManager"));
+            api.createSession = reinterpret_cast<PerformanceHintApi::CreateSession>(
+                dlsym(library, "APerformanceHint_createSession"));
+            api.reportActual = reinterpret_cast<PerformanceHintApi::ReportActual>(
+                dlsym(library, "APerformanceHint_reportActualWorkDuration"));
+        }
+        void* manager = api.getManager && api.createSession && api.reportActual ? api.getManager() : nullptr;
+        std::vector<int32_t> threads{static_cast<int32_t>(gettid())};
+        if (DIR* tasks = opendir("/proc/self/task")) {
+            while (const dirent* entry = readdir(tasks)) {
+                const int32_t tid = static_cast<int32_t>(std::atoi(entry->d_name));
+                if (tid <= 0 || tid == threads.front()) continue;
+                char name[32] = {};
+                const std::string path = std::string("/proc/self/task/") + entry->d_name + "/comm";
+                if (FILE* comm = std::fopen(path.c_str(), "r")) {
+                    if (std::fgets(name, sizeof(name), comm) && IsFrameHelperThreadName(name)) {
+                        threads.push_back(tid);
+                    }
+                    std::fclose(comm);
+                }
+            }
+            closedir(tasks);
+        }
+        const int64_t target = intervalNanos != 0 ? static_cast<int64_t>(intervalNanos) : 16666667LL;
+        api.session = manager ? api.createSession(manager, threads.data(), threads.size(), target) : nullptr;
+        if (!api.session && manager && threads.size() > 1) {
+            api.session = api.createSession(manager, threads.data(), 1, target);
+            threads.resize(1);
+        }
+        __android_log_print(ANDROID_LOG_INFO, "DriftDroidPerfHint",
+                            "frame hint session %s (target_ns=%lld, threads=%zu)",
+                            api.session ? "active" : "unavailable", static_cast<long long>(target), threads.size());
+    }
+    if (!api.session) return;
+    // Thread CPU time alone would hide waits on the helper threads, so report wall time minus the pacing sleep.
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t slept = t_paceSleepNanos;
+    t_paceSleepNanos = 0;
+    if (api.lastReportNanos >= 0 && now > api.lastReportNanos) {
+        api.reportActual(api.session, std::max<int64_t>(now - api.lastReportNanos - slept, 1000000));
+    }
+    api.lastReportNanos = now;
+}
+} // namespace
+#endif
 
 namespace {
 
@@ -164,8 +257,20 @@ std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
 // presenter spin window). Larger windows burn a core for no visible gain.
 constexpr std::chrono::microseconds kFinalSpinWindow{500};
 
+void SleepPreciselyUntilImpl(Clock::time_point deadline, bool finishWithSpin, std::chrono::microseconds spinWindow);
+
 void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false,
                          std::chrono::microseconds spinWindow = 750us) {
+#if defined(__ANDROID__)
+    const auto sleepStart = Clock::now();
+    SleepPreciselyUntilImpl(deadline, finishWithSpin, spinWindow);
+    t_paceSleepNanos += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - sleepStart).count();
+#else
+    SleepPreciselyUntilImpl(deadline, finishWithSpin, spinWindow);
+#endif
+}
+
+void SleepPreciselyUntilImpl(Clock::time_point deadline, bool finishWithSpin, std::chrono::microseconds spinWindow) {
     const auto now = Clock::now();
     if (now >= deadline) {
         return;
@@ -633,6 +738,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
                 std::chrono::duration_cast<std::chrono::nanoseconds>(g_vi.retraceInterval)
                     .count());
         }
+#if defined(__ANDROID__)
+        ReportGameThreadFrameWork(intervalNanos);
+#endif
         // Hold the frame to its boundary only when no retrace elapsed during
         // its production. A frame that missed its boundary presents
         // immediately: hardware would quantize down to the next vblank here,

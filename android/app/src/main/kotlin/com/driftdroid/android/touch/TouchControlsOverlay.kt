@@ -219,6 +219,7 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
                     baseColor = prefs.getInt(key(spec.id, "fillColor"), TouchJoystickView.DEFAULT_BASE_COLOR)
                     outlineColor = prefs.getInt(key(spec.id, "outlineColor"), TouchJoystickView.DEFAULT_OUTLINE_COLOR)
                     knobColor = prefs.getInt(key(spec.id, "knobColor"), TouchJoystickView.DEFAULT_KNOB_COLOR)
+                    fixedCenter = prefs.getBoolean(key(spec.id, "fixedCenter"), false)
                 }
             } else {
                 val fillColor = prefs.getInt(key(spec.id, "fillColor"), spec.color)
@@ -325,6 +326,14 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
             view.scaleY = it
         }
 
+        if (view is TouchJoystickView) {
+            sheet.toggle(
+                "Fixed center",
+                "On: the stick stays put and steers from its middle. Off: it centers where you first touch",
+                view.fixedCenter,
+            ) { view.fixedCenter = it }
+        }
+
         // Color/outline customization - covers the joystick too ("make it so the joystick can be
         // colored"). Each colour opens its picker in place.
         sheet.section("Colours")
@@ -358,6 +367,7 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
                     editor.putInt(key(spec.id, "outlineColor"), view.outlineColor)
                 }
                 is TouchJoystickView -> {
+                    editor.putBoolean(key(spec.id, "fixedCenter"), view.fixedCenter)
                     editor.putInt(key(spec.id, "fillColor"), view.baseColor)
                     editor.putInt(key(spec.id, "outlineColor"), view.outlineColor)
                     editor.putInt(key(spec.id, "knobColor"), view.knobColor)
@@ -555,21 +565,6 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
             if (userVisible && !controllerConnected && !settingsOpen) View.VISIBLE else View.GONE
     }
 
-    /** From MotionSteering - hides just the on-screen steering stick while gravity-based steering
-     * is driving the same virtual axis (TouchInputBridge.AXIS_LEFT_X), so the two don't fight over
-     * it. Restores whatever hidden/visible + opacity state the player had saved for it. */
-    fun setMotionSteeringActive(active: Boolean) {
-        val view = views[JOYSTICK_CONTROL_ID] ?: return
-        if (active) {
-            view.visibility = View.GONE
-            return
-        }
-        val enabled = prefs.getBoolean(key(JOYSTICK_CONTROL_ID, "enabled"), true)
-        val opacity = prefs.getFloat(key(JOYSTICK_CONTROL_ID, "opacity"), 1f)
-        view.visibility = if (enabled) View.VISIBLE else View.GONE
-        view.alpha = if (enabled) opacity else 0.35f
-    }
-
     /** Enter/exit layout editing (drag to move, pinch to resize, tap to open the hide/resize
      * dialog). Entered by holding the settings gear for 5 seconds (MainActivity), exited via the
      * toolbar's "Done" button - not a toggle callable from two different places, since that's
@@ -653,6 +648,7 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
             obj.put("outlineColor", prefs.getInt(key(spec.id, "outlineColor"), defaultOutline))
             if (spec.isJoystick) {
                 obj.put("knobColor", prefs.getInt(key(spec.id, "knobColor"), TouchJoystickView.DEFAULT_KNOB_COLOR))
+                obj.put("fixedCenter", prefs.getBoolean(key(spec.id, "fixedCenter"), false))
             }
             root.put(spec.id, obj)
         }
@@ -675,6 +671,7 @@ class TouchControlsOverlay private constructor(private val activity: Activity, p
             editor.putInt(key(spec.id, "outlineColor"), obj.optInt("outlineColor", defaultOutline))
             if (spec.isJoystick) {
                 editor.putInt(key(spec.id, "knobColor"), obj.optInt("knobColor", TouchJoystickView.DEFAULT_KNOB_COLOR))
+                editor.putBoolean(key(spec.id, "fixedCenter"), obj.optBoolean("fixedCenter", false))
             }
         }
         editor.apply()

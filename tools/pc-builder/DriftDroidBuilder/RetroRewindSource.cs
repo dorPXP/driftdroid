@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
 
 namespace DriftDroidBuilder;
 
@@ -119,11 +120,130 @@ public static class RetroRewindSource
         }
     }
 
+    // --- updates the Switch can download ------------------------------------------------------------
+
+    /// <summary>One update archive as the Switch downloader needs it (RetroRewindDownload::Release):
+    /// where it is, where its file table sits and what that hashes to, and the game code once it is
+    /// in.</summary>
+    public sealed record ConsoleUpdate(string Version, string Host, string Path, long ArchiveBytes,
+        long TableOffset, long TableBytes, string TableSha256, string CodeSha256, long UnpackedBytes);
+
+    /// <summary>The updates after <paramref name="after"/> up to <paramref name="upTo"/>, oldest
+    /// first. Empty when <paramref name="upTo"/> is not newer. <paramref name="codeAfter"/> is the
+    /// game code of <paramref name="after"/>; it carries over updates that leave Code.pul alone.
+    /// Only each archive's file table (and Code.pul) is read, never the whole archive.</summary>
+    public static async Task<List<ConsoleUpdate>> ConsoleUpdatesAsync(string after, string codeAfter, string upTo)
+    {
+        var releases = await ReadReleasesAsync();
+        var from = releases.FindLastIndex(r => r.Version == after);
+        var to = releases.FindLastIndex(r => r.Version == upTo);
+        var updates = new List<ConsoleUpdate>();
+        if (from < 0 || to < 0)
+        {
+            throw new BuildException($"Retro Rewind {(from < 0 ? after : upTo)} is not on the Retro Rewind update server.");
+        }
+        var code = codeAfter;
+        for (var i = from + 1; i <= to; i++)
+        {
+            var release = releases[i];
+            var update = await WithRetriesAsync($"Retro Rewind {release.Version}'s file list", async () =>
+            {
+                // These end up in C++ source the Switch programs are compiled from, and the console
+                // downloads from them: only the shapes Retro Rewind really uses are accepted.
+                var url = new Uri(release.Url);
+                if (!Regex.IsMatch(release.Version, @"\A[0-9]+(\.[0-9]+)*\z") || url.Scheme != "https" || !url.IsDefaultPort ||
+                    url.Query.Length != 0 || url.Host is not ("cdn.update.rwfc.net" or "update.rwfc.net") ||
+                    !Regex.IsMatch(url.AbsolutePath, @"\A/[A-Za-z0-9/_.\-]+\z"))
+                {
+                    throw new BuildException($"The Retro Rewind version list has an entry the builder does not accept ({release.Version}).");
+                }
+                var directory = await ReadDirectoryAsync(release.Url);
+                var unpacked = 0L;
+                var hasCode = false;
+                foreach (var entry in directory.Entries())
+                {
+                    if (entry.Name.StartsWith("RetroRewind6/", StringComparison.Ordinal))
+                    {
+                        unpacked += entry.Uncompressed;
+                    }
+                    hasCode |= entry.Name == CodeEntry;
+                }
+                if (hasCode)
+                {
+                    code = Files.Sha256(await ReadEntryAsync(release.Url, CodeEntry)
+                                        ?? throw new IOException("the game code disappeared from the update"));
+                }
+                return new ConsoleUpdate(release.Version, url.Host, url.AbsolutePath, directory.FileSize,
+                    directory.Offset, directory.Table.Length, Files.Sha256(directory.Table), code, unpacked);
+            });
+            updates.Add(update);
+        }
+        return updates;
+    }
+
     // --- one file out of a remote zip -----------------------------------------------------------
 
     /// <summary>The uncompressed bytes of <paramref name="name"/> in the zip at <paramref name="url"/>,
     /// or null when the archive does not have it. Reads only the archive's directory and that entry.</summary>
     private static async Task<byte[]?> ReadEntryAsync(string url, string name)
+    {
+        var directory = await ReadDirectoryAsync(url);
+        foreach (var entry in directory.Entries())
+        {
+            if (entry.Name != name)
+            {
+                continue;
+            }
+            var header = await GetRangeAsync(url, entry.Local, 30);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(header) != 0x04034b50)
+            {
+                throw new IOException("the update archive's file header is damaged");
+            }
+            var dataStart = entry.Local + 30 + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(26))
+                            + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28));
+            var data = await GetRangeAsync(url, dataStart, entry.Compressed);
+            var bytes = entry.Method switch
+            {
+                0 => data,
+                8 => Inflate(data, entry.Uncompressed),
+                _ => throw new IOException($"the update archive uses a compression method the builder does not know ({entry.Method})"),
+            };
+            if (bytes.Length != entry.Uncompressed || Crc32(bytes) != entry.Crc)
+            {
+                throw new IOException($"{name} arrived damaged");
+            }
+            return bytes;
+        }
+        return null;
+    }
+
+    private sealed record ZipEntry(string Name, ushort Method, uint Crc, long Compressed, long Uncompressed, long Local);
+
+    /// <summary>A zip's file table (the central directory): where it sits and its bytes.</summary>
+    private sealed record ZipDirectory(long FileSize, long Offset, byte[] Table)
+    {
+        public IEnumerable<ZipEntry> Entries()
+        {
+            var cd = Table;
+            for (var p = 0; p + 46 <= cd.Length && BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p)) == 0x02014b50;)
+            {
+                var method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 10));
+                var crc = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 16));
+                long compressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 20));
+                long uncompressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 24));
+                var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 28));
+                var extraLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 30));
+                var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 32));
+                long local = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 42));
+                var entryName = System.Text.Encoding.UTF8.GetString(cd, p + 46, nameLength);
+                ReadZip64Extra(cd.AsSpan(p + 46 + nameLength, extraLength), ref uncompressed, ref compressed, ref local);
+                yield return new ZipEntry(entryName, method, crc, compressed, uncompressed, local);
+                p += 46 + nameLength + extraLength + commentLength;
+            }
+        }
+    }
+
+    private static async Task<ZipDirectory> ReadDirectoryAsync(string url)
     {
         // End of central directory: 22 bytes plus a comment of up to 64 KB, at the very end.
         var (tail, size) = await GetTailAsync(url, 22 + 0xFFFF + 20);
@@ -147,45 +267,7 @@ public static class RetroRewindSource
         {
             throw new IOException("the update archive's directory is damaged");
         }
-        var cd = await GetRangeAsync(url, cdOffset, cdSize);
-
-        for (var p = 0; p + 46 <= cd.Length && BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p)) == 0x02014b50;)
-        {
-            var method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 10));
-            var crc = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 16));
-            long compressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 20));
-            long uncompressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 24));
-            var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 28));
-            var extraLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 30));
-            var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(p + 32));
-            long local = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(p + 42));
-            var entryName = System.Text.Encoding.UTF8.GetString(cd, p + 46, nameLength);
-            if (entryName == name)
-            {
-                ReadZip64Extra(cd.AsSpan(p + 46 + nameLength, extraLength), ref uncompressed, ref compressed, ref local);
-                var header = await GetRangeAsync(url, local, 30);
-                if (BinaryPrimitives.ReadUInt32LittleEndian(header) != 0x04034b50)
-                {
-                    throw new IOException("the update archive's file header is damaged");
-                }
-                var dataStart = local + 30 + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(26))
-                                + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28));
-                var data = await GetRangeAsync(url, dataStart, compressed);
-                var bytes = method switch
-                {
-                    0 => data,
-                    8 => Inflate(data, uncompressed),
-                    _ => throw new IOException($"the update archive uses a compression method the builder does not know ({method})"),
-                };
-                if (bytes.Length != uncompressed || Crc32(bytes) != crc)
-                {
-                    throw new IOException($"{name} arrived damaged");
-                }
-                return bytes;
-            }
-            p += 46 + nameLength + extraLength + commentLength;
-        }
-        return null;
+        return new ZipDirectory(size, cdOffset, await GetRangeAsync(url, cdOffset, cdSize));
     }
 
     private static void ReadZip64Extra(ReadOnlySpan<byte> extra, ref long uncompressed, ref long compressed, ref long local)

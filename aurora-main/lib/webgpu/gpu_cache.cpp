@@ -124,7 +124,12 @@ INSERT INTO aurora_schema VALUES ({});)",
 }
 
 static void prune_stale_rows() {
-  const auto cmd = fmt::format("DELETE FROM cache WHERE last_used < {}", days_now() - PruneAfterDays);
+  // Age is measured from the newest row, not from today. A starter cache shipped with the app carries the build
+  // machine's dates, so a fresh install more than 30 days after the build used to delete every bundled shader on its
+  // first launch and compile them all again (Switch, issue #29).
+  const auto cmd = fmt::format(
+      "DELETE FROM cache WHERE last_used < MIN({}, (SELECT COALESCE(MAX(last_used), 0) FROM cache)) - {}", days_now(),
+      PruneAfterDays);
   auto ret = sqlite::exec(db, cmd.c_str());
   if (ret != SQLITE_OK) {
     Log.error("Failed to prune stale cache rows: {}", sqlite3_errmsg(db));
@@ -289,6 +294,12 @@ size_t load_from_cache(void const* key, size_t keySize, void* value, size_t valu
 
   if (!cache_init()) {
     return 0;
+  }
+
+  // The date refreshes used to be written only at shutdown, which never runs when the process is killed (closing from
+  // the HOME menu on Switch, a swiped-away app on Android), so rows in daily use still aged out.
+  if (g_pendingTouches.size() >= 512) {
+    flush_touches();
   }
 
   sqlite::Transaction tx(db, Log);

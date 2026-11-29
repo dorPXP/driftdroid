@@ -129,6 +129,10 @@ private:
     static void PurgePendingFibers();
 };
 
+// For the crash report: the [age]-th most recent thread switch (0 = the last one). Returns its
+// running number, or 0 when there is none.
+uint32_t RecentSwitch(uint32_t age, uint32_t& from, uint32_t& to, bool& fromCallbackCopy) noexcept;
+
 // Global pending retrace count. GuestFiberManager::ProcessTimerEvents drains
 // this on the guest thread so VI callbacks still run with guest state/locking
 // expectations.

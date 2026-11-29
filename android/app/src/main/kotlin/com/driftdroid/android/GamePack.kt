@@ -43,6 +43,20 @@ internal object GamePack {
         return if (installedToolkitId(context) == expected) State.Ready else State.WrongVersion
     }
 
+    /** Tells the Retro Rewind checks which Code.pul the game code in use was built for: the pack's
+     * (driftdroid-pack.json, retroRewindCodeSha256) when a pack with Retro Rewind is in use, else
+     * the APK's own. Call when the app starts and after an import. */
+    fun refreshSupportedCode(context: Context) {
+        RetroRewindCatalog.gamePackCodePulSha256 =
+            if (state(context) == State.Ready && File(directory(context), RETRO_REWIND_LIBRARY).isFile) {
+                runCatching {
+                    JSONObject(File(directory(context), MANIFEST).readText()).optString("retroRewindCodeSha256")
+                }.getOrNull()?.takeIf { it.length == 64 }
+            } else {
+                null
+            }
+    }
+
     /** Whether the game code is inside the APK itself (a release that bundles it, or a development
      * build). Then the game starts without a pack, and a matching pack made by DriftDroid Builder still
      * takes over (it can carry a newer Retro Rewind). */
@@ -110,6 +124,7 @@ internal object GamePack {
                 return "couldn't store the game pack"
             }
             old.deleteRecursively()
+            refreshSupportedCode(context)
             return null
         } catch (e: Exception) {
             staging.deleteRecursively()
