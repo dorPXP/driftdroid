@@ -79,7 +79,7 @@ internal object SaveFile {
     }
 
     /** The licenses in an already-validated save. */
-    fun parse(bytes: ByteArray, game: SaveData.Game, miis: MiiDatabase.Snapshot?, ratings: Map<Long, Pair<Float, Float>>): Save =
+    fun parse(bytes: ByteArray, game: SaveData.Game, miis: MiiDatabase.Snapshot?, ratings: Map<Long, Pair<Int, Int>>): Save =
         Save(game, (0 until LICENSE_COUNT).mapNotNull { parseLicense(bytes, it, game, miis, ratings) })
 
     private fun base(index: Int) = LICENSE_OFFSET + index * LICENSE_BYTES
@@ -89,7 +89,7 @@ internal object SaveFile {
         index: Int,
         game: SaveData.Game,
         miis: MiiDatabase.Snapshot?,
-        ratings: Map<Long, Pair<Float, Float>>,
+        ratings: Map<Long, Pair<Int, Int>>,
     ): License? {
         val base = base(index)
         if (String(bytes, base, 4, Charsets.US_ASCII) != "RKPD") return null
@@ -99,10 +99,10 @@ internal object SaveFile {
         val profileId = u32(bytes, base + 0x5C)
         var vr = u16(bytes, base + 0xB0)
         var br = u16(bytes, base + 0xB2)
-        // Retro Rewind keeps its real, uncapped rating outside rksys.dat (RRRating.pul) in VR/100.
+        // Retro Rewind keeps its real, uncapped rating outside rksys.dat (RRRating.pul).
         ratings[profileId]?.let { (ratingVr, ratingBr) ->
-            vr = Math.round(ratingVr * 100)
-            br = Math.round(ratingBr * 100)
+            vr = ratingVr
+            br = ratingBr
         }
         val friends =
             (0 until FRIEND_COUNT).mapNotNull { slot -> parseFriend(bytes, base, slot, game) }
@@ -290,33 +290,44 @@ internal object SaveFile {
     }
 
     /**
-     * Retro Rewind's own rating file, RRRating.pul ("RRRT", version 1, 100 entries of profile id,
-     * VR and BR as floats in hundreds, and flags). Format from WheelWizard's RrRatingReader.
+     * Retro Rewind's own rating file, RRRating.pul: "RRRT", a version, then 100 entries. Version 2
+     * (6.14 and later, in its own folder) holds profile id, VR and BR as whole numbers; version 1
+     * holds profile id, VR and BR as floats in hundreds, and flags. Format from WheelWizard's
+     * RrRatingReader. The old file stays behind after an update, so the new place is read first.
      */
     object RrRatings {
         private val CANDIDATES =
             listOf(
+                "WiiCompiled/NAND/shared2/Pulsar/RRRating/RRRating.pul",
                 "WiiCompiled/NAND/shared2/Pulsar/RetroRewind6/RRRating.pul",
                 "WiiCompiled/riivolution/save/RetroWFC/RRRating.pul",
             )
 
-        fun load(context: Context): Map<Long, Pair<Float, Float>> {
-            val bytes = CANDIDATES.asSequence().map { File(context.filesDir, it) }.firstOrNull { it.isFile }
-                ?.let { runCatching { it.readBytes() }.getOrNull() } ?: return emptyMap()
-            return parse(bytes)
-        }
+        /** Profile id to VR and BR in points, from the first rating file that can be read. */
+        fun load(context: Context): Map<Long, Pair<Int, Int>> =
+            CANDIDATES.asSequence().map { File(context.filesDir, it) }.filter { it.isFile }
+                .mapNotNull { file -> runCatching { file.readBytes() }.getOrNull()?.let(::parse) }
+                .firstOrNull() ?: emptyMap()
 
-        fun parse(bytes: ByteArray): Map<Long, Pair<Float, Float>> {
-            if (bytes.size < 8 + 16 * 100) return emptyMap()
+        /** Null when [bytes] is not a rating file this app knows. */
+        fun parse(bytes: ByteArray): Map<Long, Pair<Int, Int>>? {
+            if (bytes.size < 8) return null
             val buffer = ByteBuffer.wrap(bytes)
-            if (buffer.getInt(0) != 0x52525254 || buffer.getShort(4).toInt() != 1) return emptyMap()
-            val count = buffer.getShort(6).toInt().coerceIn(0, (bytes.size - 8) / 16)
-            val result = HashMap<Long, Pair<Float, Float>>()
+            if (buffer.getInt(0) != 0x52525254) return null
+            val version = buffer.getShort(4).toInt()
+            val entryBytes = if (version == 1) 16 else 12
+            if (version !in 1..2 || bytes.size < 8 + entryBytes * 100) return null
+            val count = buffer.getShort(6).toInt().coerceIn(0, 100)
+            val result = HashMap<Long, Pair<Int, Int>>()
             for (i in 0 until count) {
-                val o = 8 + i * 16
+                val o = 8 + i * entryBytes
                 val pid = buffer.getInt(o).toLong() and 0xFFFFFFFFL
-                val flags = buffer.getInt(o + 12)
-                if (pid != 0L && (flags and 1) != 0) result[pid] = buffer.getFloat(o + 4) to buffer.getFloat(o + 8)
+                if (pid == 0L) continue
+                if (version == 2) {
+                    result[pid] = buffer.getInt(o + 4) to buffer.getInt(o + 8)
+                } else if ((buffer.getInt(o + 12) and 1) != 0) {
+                    result[pid] = Math.round(buffer.getFloat(o + 4) * 100) to Math.round(buffer.getFloat(o + 8) * 100)
+                }
             }
             return result
         }

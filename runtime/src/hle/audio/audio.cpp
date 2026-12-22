@@ -93,7 +93,10 @@ bool PushAudioBlock(uint32_t startAddr, uint32_t length) {
             std::fwrite(src, 1, bytes, dump);
         }
 #endif
-        return AudioBackend::Instance().PushWiiAiSamplesBE16(src, bytes);
+        // The game's buffer was read. A failure on the host side (no output device right now) must
+        // not count as one, or the caller turns the game's audio off for good.
+        (void)AudioBackend::Instance().PushWiiAiSamplesBE16(src, bytes);
+        return true;
     }
 
     const uint32_t sampleCount = bytes / kBytesPerSample;
@@ -114,7 +117,8 @@ bool PushAudioBlock(uint32_t startAddr, uint32_t length) {
     for (uint32_t i = 0; i + 1 < sampleCount; i += 2) {
         std::swap(samples[i], samples[i + 1]);
     }
-    return AudioBackend::Instance().PushSamplesLE16(samples.data(), samples.size());
+    (void)AudioBackend::Instance().PushSamplesLE16(samples.data(), samples.size());
+    return true;
 }
 
 } // namespace

@@ -11,7 +11,7 @@
 // scene's own call is touched (by its return address): menus and every other scene keep choosing
 // for themselves, exactly as they do in a four-player race on a console.
 //
-// Retro Rewind (pack 6.13.5, the Code.pul this build is tied to) decides again after the game has:
+// Retro Rewind (addresses from pack 6.13.5) decides again after the game has:
 // its own routine at 0x8183A988 calls setFramerate with the pack's "30 FPS" setting (returning to
 // 0x8183AA00), which put a race back to 60 whenever that setting was off - so this option did
 // nothing there. That call is turned into "30 FPS" as well, but only for a race scene (scene field

@@ -267,10 +267,20 @@ class OnlineAndSaveFormatsTest {
         b.putInt(0, 0x52525254).putShort(4, 1).putShort(6, 100)
         b.putInt(8, 138707).putFloat(12, 1432.95f).putFloat(16, 50f).putInt(20, 1)
         b.putInt(24, 5).putFloat(28, 1f).putFloat(32, 1f).putInt(36, 0) // no data flag: ignored
-        val ratings = SaveFile.RrRatings.parse(bytes)
-        assertEquals(1, ratings.size)
-        assertEquals(1432.95f, ratings[138707L]!!.first, 0.001f)
-        assertTrue(SaveFile.RrRatings.parse(ByteArray(10)).isEmpty())
+        assertEquals(mapOf(138707L to (143295 to 5000)), SaveFile.RrRatings.parse(bytes))
+        assertEquals(null, SaveFile.RrRatings.parse(ByteArray(10)))
+    }
+
+    @Test
+    fun readsRetroRewind614Ratings() {
+        val bytes = ByteArray(8 + 12 * 100 + 8) // with the optional 8 bytes after the entries
+        val b = ByteBuffer.wrap(bytes)
+        b.putInt(0, 0x52525254).putShort(4, 2).putShort(6, 100)
+        b.putInt(8, 138707).putInt(12, 1000000).putInt(16, 5000)
+        b.putInt(8 + 12 * 99, 7).putInt(12 + 12 * 99, 1).putInt(16 + 12 * 99, 2)
+        assertEquals(mapOf(138707L to (1000000 to 5000), 7L to (1 to 2)), SaveFile.RrRatings.parse(bytes))
+        b.putShort(4, 3) // a version this app does not know
+        assertEquals(null, SaveFile.RrRatings.parse(bytes))
     }
 
     // --- Archives ---

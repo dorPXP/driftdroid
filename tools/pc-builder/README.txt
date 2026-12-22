@@ -1,4 +1,4 @@
-DriftDroid Builder 1.4.1
+DriftDroid Builder 1.4.2
 ========================
 
 This program makes DriftDroid's Switch files, and an optional Android game pack with the newest
@@ -23,7 +23,7 @@ How to use it:
      computer. The first time it also downloads the Android compiler (about 700 MB).
   4. When it is done, the window tells you what to copy where. The files are in the "output"
      folder:
-       Android: DriftDroid-GamePack-1.4.1.zip
+       Android: DriftDroid-GamePack-1.4.2.zip
          Copy it to your phone, open DriftDroid and tap "Import game pack".
        Switch:  switch/DriftDroid.nro and switch/RetroRewind.nro
          Copy DriftDroid.nro to /switch/ and RetroRewind.nro to /switch/WiiCompiled/ on the SD card.

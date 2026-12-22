@@ -38,18 +38,18 @@ extern "C" __attribute__((weak)) const RetroRewindDownload::Release* RuntimeExtr
 namespace RetroRewindDownload {
 namespace {
 
-// Retro Rewind 6.13.5 as published on the project's own update server: the full archive, for a
+// Retro Rewind 6.14.3 as published on the project's own update server: the full archive, for a
 // fresh install. The same Code.pul the Android app pins in RetroRewindRelease.kt.
 constexpr Release kRelease{
-    .version = "6.13.5",
+    .version = "6.14.3",
     .host = "cdn.update.rwfc.net",
-    .path = "/RetroRewind/zip/6.13.5-full.zip",
-    .archiveBytes = 1939393404ull,
-    .tableOffset = 1938887429ull,
-    .tableBytes = 505953u,
-    .tableSha256 = "027e800c7ebb14c0ebead1105d643839f67c246ec69058637f306f56d4902629",
-    .codePulSha256 = "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d",
-    .unpackedBytes = 2205000000ull,
+    .path = "/RetroRewind/zip/6.14.3-full.zip",
+    .archiveBytes = 2056832123ull,
+    .tableOffset = 2056261571ull,
+    .tableBytes = 570530u,
+    .tableSha256 = "5f032354ba036d0648d85dedec7cd8bb5b5b90e766565c83fb7e620cc0341ca9",
+    .codePulSha256 = "3a0549ddd042f7004c188d6a1c9919f2ed02a89832bf146d13910f544a0924ba",
+    .unpackedBytes = 2341000000ull,
 };
 
 // The update archives, oldest first, each holding what changed since the release before it (the
@@ -92,6 +92,29 @@ constexpr Release kUpdates[] = {
         .codePulSha256 = "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d",
         .unpackedBytes = 25000000ull,
     },
+    {
+        .version = "6.14.0",
+        .host = "cdn.update.rwfc.net",
+        .path = "/RetroRewind/zip/6.14.0.zip",
+        .archiveBytes = 261128773ull,
+        .tableOffset = 260979066ull,
+        .tableBytes = 149685u,
+        .tableSha256 = "890759505889f21cf133143e8075455bd1b5db5105aabf694cb613e7f1f3081e",
+        .codePulSha256 = "880e5286fc84338c56a72629857ee8b0ae417cb3c610422087dee88bb6818ebf",
+        .unpackedBytes = 306100000ull,
+    },
+    {
+        // The catalog has no 6.14.1 or 6.14.2.
+        .version = "6.14.3",
+        .host = "cdn.update.rwfc.net",
+        .path = "/RetroRewind/zip/6.14.3.zip",
+        .archiveBytes = 111424472ull,
+        .tableOffset = 111357370ull,
+        .tableBytes = 67080u,
+        .tableSha256 = "7395c80759bc4460c94cd3f9a11f02c526ef3098473880f0dbdaa6872c0f33fd",
+        .codePulSha256 = "3a0549ddd042f7004c188d6a1c9919f2ed02a89832bf146d13910f544a0924ba",
+        .unpackedBytes = 128200000ull,
+    },
 };
 constexpr size_t kUpdateCount = sizeof(kUpdates) / sizeof(kUpdates[0]);
 // The installed pack each update applies to: its version (null = any) and game code. 6.13.1 shares
@@ -103,8 +126,10 @@ constexpr struct {
     {"6.13.1", "7471e1d2f61c11ab0de6544728406ee1359a4eab736b2dc6a73b741f69e7b4a3"},
     {nullptr, "58f4ac46afdeda4d57aacab361b381ccd95f08c3dbb2779e6e5760b48b1df036"},
     {nullptr, "11f70007b093d5490ad6ad85868eff4d62b6d80f6ff321cd0c9dec2c59e1b640"},
+    {nullptr, "d68778e9e126ebd80d45fd4ad57882e269a4b99d121b066910ef04e0a9a4360d"},
+    {nullptr, "880e5286fc84338c56a72629857ee8b0ae417cb3c610422087dee88bb6818ebf"},
 };
-constexpr const char* kLatestVersion = "6.13.5";
+constexpr const char* kLatestVersion = "6.14.3";
 
 constexpr char kPackPrefix[] = "RetroRewind6/";
 constexpr char kStateFile[] = ".download_state";

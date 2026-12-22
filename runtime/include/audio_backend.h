@@ -1,11 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <vector>
 
 #include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_events.h>
 
 class AudioBackend {
 public:
@@ -30,6 +32,13 @@ private:
     AudioBackend& operator=(const AudioBackend&) = delete;
 
     bool EnsureInitializedLocked(uint32_t sampleRate, uint32_t channels);
+    bool OpenStreamLocked(uint32_t sampleRate, uint32_t channels);
+#if defined(__ANDROID__)
+    static bool SDLCALL OnSdlEvent(void* userdata, SDL_Event* event);
+    void HandleSdlEvent(const SDL_Event& event);
+    // The output stream, reopened if it was closed or its device went away. False: none right now.
+    bool EnsureAndroidStreamLocked();
+#endif
     bool QueueHasCapacityLocked(int incomingBytes);
     uint32_t QueueLimitBytesLocked() const;
     float EffectiveGainLocked() const;
@@ -45,4 +54,10 @@ private:
     bool m_muted = false;
     bool m_reportedDroppedBlock = false;
     std::vector<int16_t> m_convertBuffer;
+#if defined(__ANDROID__)
+    bool m_eventWatchAdded = false;
+    std::atomic<bool> m_inBackground{false};
+    std::atomic<bool> m_reopenStream{false};
+    uint64_t m_nextOpenAttemptMs = 0;
+#endif
 };

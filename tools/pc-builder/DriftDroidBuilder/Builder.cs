@@ -20,7 +20,7 @@ public sealed record BuildResult(string? AndroidPack, List<string> SwitchFiles, 
 /// </summary>
 public static class Builder
 {
-    public const string Version = "1.4.1";
+    public const string Version = "1.4.2";
 
     public static string BaseDir => AppContext.BaseDirectory;
     public static string ToolkitDir => Path.Combine(BaseDir, "toolkit");

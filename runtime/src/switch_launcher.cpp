@@ -3067,19 +3067,28 @@ std::string FriendCodeOf(uint32_t pid) {
     return std::string(digits, 4) + "-" + std::string(digits + 4, 4) + "-" + std::string(digits + 8, 4);
 }
 
-// Retro Rewind keeps its real, uncapped rating in RRRating.pul (VR/100 as big-endian floats).
+// Retro Rewind keeps its real, uncapped rating in RRRating.pul, 100 big-endian entries after an
+// 8-byte header. Version 2 (6.14 and later, in its own folder): profile id, VR and BR as whole
+// numbers. Version 1: profile id, VR/100 and BR/100 as floats, flags. Format from WheelWizard's
+// RrRatingReader. The newest file that can be read wins; the old one stays behind after an update.
 std::map<uint32_t, std::pair<int, int>> LoadRrRatings(const fs::path& root) {
     std::map<uint32_t, std::pair<int, int>> out;
-    for (const char* rel : {"NAND/shared2/Pulsar/RetroRewind6/RRRating.pul", "riivolution/save/RetroWFC/RRRating.pul"}) {
+    for (const char* rel : {"NAND/shared2/Pulsar/RRRating/RRRating.pul", "NAND/shared2/Pulsar/RetroRewind6/RRRating.pul",
+                            "riivolution/save/RetroWFC/RRRating.pul"}) {
         std::ifstream in(root / rel, std::ios::binary);
         if (!in) {
             continue;
         }
         std::vector<unsigned char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (b.size() < 8 + 16 * 100 || BeU32(b.data()) != 0x52525254 || BeU16(b.data() + 4) != 1) {
+        if (b.size() < 8 || BeU32(b.data()) != 0x52525254) {
             continue;
         }
-        const size_t count = std::min<size_t>(BeU16(b.data() + 6), (b.size() - 8) / 16);
+        const unsigned version = BeU16(b.data() + 4);
+        const size_t entryBytes = version == 1 ? 16 : 12;
+        if ((version != 1 && version != 2) || b.size() < 8 + entryBytes * 100) {
+            continue;
+        }
+        const size_t count = std::min<size_t>(BeU16(b.data() + 6), 100);
         const auto flt = [](const unsigned char* q) {
             const uint32_t bits = BeU32(q);
             float f;
@@ -3087,9 +3096,13 @@ std::map<uint32_t, std::pair<int, int>> LoadRrRatings(const fs::path& root) {
             return f;
         };
         for (size_t i = 0; i < count; ++i) {
-            const unsigned char* e = b.data() + 8 + i * 16;
+            const unsigned char* e = b.data() + 8 + i * entryBytes;
             const uint32_t pid = BeU32(e);
-            if (pid != 0 && (BeU32(e + 12) & 1) != 0) {
+            if (version == 2) {
+                if (pid != 0) {
+                    out[pid] = {static_cast<int>(BeU32(e + 4)), static_cast<int>(BeU32(e + 8))};
+                }
+            } else if (pid != 0 && (BeU32(e + 12) & 1) != 0) {
                 out[pid] = {static_cast<int>(std::lround(flt(e + 4) * 100)), static_cast<int>(std::lround(flt(e + 8) * 100))};
             }
         }
