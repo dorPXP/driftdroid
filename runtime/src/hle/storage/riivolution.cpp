@@ -19,6 +19,7 @@
 #include "runtime_log.h"
 #include "runtime_product.h"
 #include "switch_launcher.h"
+#include "switch_sd_list.h"
 
 #include <algorithm>
 #include <cctype>
@@ -239,7 +240,9 @@ void RiivoCollectMappings(const RiivolutionContract::Patch& patch, const std::st
             continue;
         }
         const fs::path hostFile(*resolved);
-        if (!fs::is_regular_file(hostFile, ec)) {
+        const SwitchSdList::Found found = SwitchSdList::Lookup(hostFile.string());
+        if (found == SwitchSdList::Found::Directory ||
+            (found == SwitchSdList::Found::Unknown && !fs::is_regular_file(hostFile, ec))) {
             ++set.skippedExternals;
             continue;
         }
@@ -255,7 +258,9 @@ void RiivoCollectMappings(const RiivolutionContract::Patch& patch, const std::st
             continue;
         }
         const fs::path hostFolder(*resolved);
-        if (!fs::is_directory(hostFolder, ec)) {
+        const SwitchSdList::Found found = SwitchSdList::Lookup(hostFolder.string());
+        if (found == SwitchSdList::Found::File ||
+            (found == SwitchSdList::Found::Unknown && !fs::is_directory(hostFolder, ec))) {
             ++set.skippedExternals;
             continue;
         }

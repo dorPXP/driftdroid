@@ -15,6 +15,7 @@ extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
 #include "runtime_log.h"
 #include "runtime_product.h"
 #include "sound_core.h"
+#include "switch_sd_list.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -494,22 +495,65 @@ static bool DvdEntryExists(const std::string& dvdPath) {
            g_pathToEntry.end();
 }
 
-// Walk `root` and hand every entry to `visit`. Uses the error_code iterator forms so an
+// One file or folder found by WalkDirectory, with the file's size already known.
+struct WalkEntry {
+    fs::path path;
+    bool isFile = false;
+    std::uintmax_t size = 0;
+};
+
+// Walk `root` and hand every file and folder to `visit`. Uses the error_code iterator forms so an
 // unreadable entry doesn't abort the rest of the overlay. `announceErrors` keeps the
 // disc-index scan noisy and the by-name mapping quiet, matching each caller's old behavior.
+// A file whose size can't be read is skipped (announced the same way).
+//
+// On the Switch's SD card the listing comes from the card's own directory reads, which carry the
+// sizes (switch_sd_list.h): no stat per file, which was most of the disc index's time for Retro
+// Rewind's thousands of files.
 template <typename Visit>
 static void WalkDirectory(const fs::path& root, bool recursive, bool announceErrors, Visit&& visit) {
-    std::error_code ec;
-
     // Each entry is a few SD card reads, and the boot-time scans run to thousands of entries:
     // keep the startup cover on screen moving meanwhile.
+    WalkEntry walked;
+    const bool listed = SwitchSdList::List(root.string(), recursive, [&](const SwitchSdList::Entry& entry) {
+        walked.path = entry.path;
+        walked.isFile = !entry.directory;
+        walked.size = entry.size;
+        visit(walked);
+        VI_HLE_PresentBootFrame();
+    });
+    if (listed) {
+        return;
+    }
+
+    std::error_code ec;
+    const auto toWalkEntry = [&](const fs::directory_entry& entry) -> bool {
+        std::error_code entryEc;
+        walked.path = entry.path();
+        walked.isFile = entry.is_regular_file(entryEc) && !entryEc;
+        walked.size = 0;
+        if (walked.isFile) {
+            walked.size = fs::file_size(entry.path(), entryEc);
+            if (entryEc) {
+                if (announceErrors) {
+                    RT_LOG(RT_TAG_DVD) << "WARNING: skipping " << entry.path().string() << ": "
+                              << entryEc.message() << std::endl;
+                }
+                return false;
+            }
+        }
+        return true;
+    };
+
     if (!recursive) {
         for (const auto& entry : fs::directory_iterator(
                  root, fs::directory_options::skip_permission_denied, ec)) {
             if (ec) {
                 break;
             }
-            visit(entry);
+            if (toWalkEntry(entry)) {
+                visit(walked);
+            }
             VI_HLE_PresentBootFrame();
         }
         return;
@@ -535,11 +579,15 @@ static void WalkDirectory(const fs::path& root, bool recursive, bool announceErr
                           << ec.message() << std::endl;
                 return;
             }
-            visit(entry);
+            if (toWalkEntry(entry)) {
+                visit(walked);
+            }
             return;
         }
 
-        visit(entry);
+        if (toWalkEntry(entry)) {
+            visit(walked);
+        }
         VI_HLE_PresentBootFrame();
     }
 }
@@ -554,23 +602,15 @@ static void ScanDirectory(const fs::path& root, const std::string& virtualPrefix
         return;
     }
 
-    const auto registerEntry = [&](const fs::directory_entry& entry) {
-        std::error_code entryEc;
-        if (!entry.is_regular_file(entryEc) || entryEc) {
-            return;
-        }
-
-        const std::uintmax_t size = fs::file_size(entry.path(), entryEc);
-        if (entryEc) {
-            RT_LOG(RT_TAG_DVD) << "WARNING: skipping " << entry.path().string() << ": "
-                      << entryEc.message() << std::endl;
+    const auto registerEntry = [&](const WalkEntry& entry) {
+        if (!entry.isFile) {
             return;
         }
 
         // Lexical, not fs::relative: every entry path is `root` plus components, and fs::relative
         // canonicalizes through the real filesystem, which fails for device-prefixed paths like
         // Switch's "sdmc:/..." and silently dropped every disc file.
-        const fs::path relative = entry.path().lexically_relative(root);
+        const fs::path relative = entry.path.lexically_relative(root);
         if (relative.empty()) {
             return;
         }
@@ -583,7 +623,7 @@ static void ScanDirectory(const fs::path& root, const std::string& virtualPrefix
         if (!addNewFiles && !DvdEntryExists(dvdPath)) {
             return;
         }
-        RegisterFileEntry(std::move(dvdPath), entry.path(), static_cast<uint32_t>(size));
+        RegisterFileEntry(std::move(dvdPath), entry.path, static_cast<uint32_t>(entry.size));
     };
 
     WalkDirectory(root, recursive, /*announceErrors=*/true, registerEntry);
@@ -608,23 +648,18 @@ static void ApplyFolderByNameMapping(const RuntimeRiivolution::Mapping& mapping)
     }
 
     uint32_t replaced = 0;
-    const auto applyEntry = [&](const fs::directory_entry& entry) {
-        std::error_code entryEc;
-        if (!entry.is_regular_file(entryEc) || entryEc) {
+    const auto applyEntry = [&](const WalkEntry& entry) {
+        if (!entry.isFile) {
             return;
         }
-        std::string name = entry.path().filename().string();
+        std::string name = entry.path.filename().string();
         RuntimeHle::LowerInPlace(name);
         const auto matches = discPathsByName.find(name);
         if (matches == discPathsByName.end()) {
             return;
         }
-        const std::uintmax_t size = fs::file_size(entry.path(), entryEc);
-        if (entryEc) {
-            return;
-        }
         for (const std::string& dvdPath : matches->second) {
-            RegisterFileEntry(dvdPath, entry.path(), static_cast<uint32_t>(size));
+            RegisterFileEntry(dvdPath, entry.path, static_cast<uint32_t>(entry.size));
             ++replaced;
         }
     };
@@ -662,7 +697,11 @@ static void ScanOverlayRoot(const RuntimeRiivolution::Overlay& overlay) {
                 break;
             }
             std::error_code ec;
-            const std::uintmax_t size = fs::file_size(mapping.hostPath, ec);
+            uint64_t listedSize = 0;
+            const std::uintmax_t size =
+                SwitchSdList::Lookup(mapping.hostPath.string(), &listedSize) == SwitchSdList::Found::File
+                    ? listedSize
+                    : fs::file_size(mapping.hostPath, ec);
             if (!ec) {
                 RegisterFileEntry(mapping.discPath, mapping.hostPath, static_cast<uint32_t>(size));
             }
