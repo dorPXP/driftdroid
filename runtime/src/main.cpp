@@ -1124,7 +1124,11 @@ std::filesystem::path GetDefaultRuntimeLogDirectory() {
 // of retained runs too, independent of age.
 void PruneOldRunLogs(const std::filesystem::path& logRoot) {
     constexpr auto kRetention = std::chrono::hours(24 * 4);
+#if defined(__SWITCH__)
+    constexpr size_t kMaxRetainedRuns = 4;  // a crash's memory snapshot is large for an SD card
+#else
     constexpr size_t kMaxRetainedRuns = 10;
+#endif
 
     std::error_code ec;
     const auto now = std::filesystem::file_time_type::clock::now();
@@ -1132,6 +1136,21 @@ void PruneOldRunLogs(const std::filesystem::path& logRoot) {
     for (const auto& entry : std::filesystem::directory_iterator(logRoot, ec)) {
         std::error_code entryEc;
         const auto writeTime = std::filesystem::last_write_time(entry.path(), entryEc);
+#if defined(__SWITCH__)
+        // The SD card gives folders no usable date: every one looked expired, and the next start
+        // deleted the log of the crash just before it. Only the count, by the start time in the
+        // name (<product>_<epochSeconds>_pid<pid>), limits them here.
+        const std::string name = entry.path().filename().string();
+        const size_t end = name.rfind("_pid");
+        const size_t begin = end == std::string::npos ? end : name.rfind('_', end - 1);
+        const long long started =
+            begin == std::string::npos ? 0 : std::strtoll(name.c_str() + begin + 1, nullptr, 10);
+        survivors.emplace_back(
+            std::filesystem::file_time_type(std::chrono::duration_cast<std::filesystem::file_time_type::duration>(
+                std::chrono::seconds(started))),
+            entry.path());
+        continue;
+#endif
         if (entryEc) {
             continue;
         }
