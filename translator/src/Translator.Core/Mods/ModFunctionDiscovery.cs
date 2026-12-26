@@ -93,6 +93,24 @@ public static class ModFunctionDiscovery
             }
         }
 
+        // Pointers a mod writes straight into the game's own tables (a page's vtable, for example) are not
+        // in the module image, so the scan above never sees them. Only the shape the other scans cannot
+        // recognise is added here: a compiler-scheduled prologue, where stwu is not the first instruction.
+        foreach (var command in chunk.Commands)
+        {
+            if (command.Arguments.Count == 0 ||
+                command.Id is not (KamekCommandId.Addr32 or KamekCommandId.CondWritePointer))
+            {
+                continue;
+            }
+
+            var target = KamekAddress.Resolve(command.Arguments[0], moduleGuestBase);
+            if (LooksLikeScheduledPrologue(target, moduleGuestBase, moduleCodeEnd, relocatedModuleImage))
+            {
+                AddCodeAddress(target, "patched-in pointer to scheduled prologue");
+            }
+        }
+
         for (var offset = 0; offset + 4 <= relocatedModuleImage.Length; offset += 4)
         {
             var address = checked(moduleGuestBase + (uint)offset);
@@ -154,6 +172,44 @@ public static class ModFunctionDiscovery
             if (firstWord == 0x7C0802A6u && IsStackFramePrologue(secondWord))
             {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A function right after another one's end whose stwu r1 comes a few instructions in
+    /// (lis r4,.. ; stwu r1,.. ; mflr r0). Too weak to scan for; only for known pointer targets.
+    /// </summary>
+    private static bool LooksLikeScheduledPrologue(
+        uint address,
+        uint moduleGuestBase,
+        uint moduleEnd,
+        byte[] relocatedModuleImage)
+    {
+        if (address < moduleGuestBase + 4 || address >= moduleEnd || (address & 0x3u) != 0)
+        {
+            return false;
+        }
+
+        var offset = checked((int)(address - moduleGuestBase));
+        if (!IsFunctionTerminator(PpcWordFields.ReadBigEndianWord(relocatedModuleImage, offset - 4)))
+        {
+            return false;
+        }
+
+        for (var cursor = offset; cursor < offset + 16 && cursor + 4 <= relocatedModuleImage.Length; cursor += 4)
+        {
+            var word = PpcWordFields.ReadBigEndianWord(relocatedModuleImage, cursor);
+            if (IsStackFramePrologue(word))
+            {
+                return cursor != offset;
+            }
+
+            if (!LooksLikeInstruction(word) || new PpcWordFields(word).PrimaryOpcode is 16 or 18 or 19)
+            {
+                return false;
             }
         }
 

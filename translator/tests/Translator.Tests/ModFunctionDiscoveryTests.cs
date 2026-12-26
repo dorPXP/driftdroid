@@ -38,6 +38,45 @@ public sealed class ModFunctionDiscoveryTests
     }
 
     [Fact]
+    public void DiscoversScheduledPrologueOnlyThroughAPointerPatchedIntoTheGame()
+    {
+        const uint moduleBase = 0x81200000u;
+        var code = new byte[0x60];
+        WriteU32(code, 0x00, 0x9421FFF0u); // stwu r1,-0x10(r1)
+        WriteU32(code, 0x04, 0x38210010u); // addi r1,r1,0x10
+        WriteU32(code, 0x08, 0x4E800020u); // blr
+        WriteU32(code, 0x0C, 0x3C808085u); // lis r4,0x8085   <- Item Fever's page OnActivate
+        WriteU32(code, 0x10, 0x9421FFF0u); // stwu r1,-0x10(r1)
+        WriteU32(code, 0x14, 0x7C0802A6u); // mflr r0
+        WriteU32(code, 0x18, 0x4E800020u); // blr
+        WriteU32(code, 0x40, 0x54686973u); // text, also pointed at
+
+        KamekChunk Chunk(params KamekCommand[] commands) => new(
+            index: 0,
+            fileOffset: 0,
+            bssSize: 0,
+            codeSize: (uint)code.Length,
+            ctorStart: 0,
+            ctorEnd: 0,
+            chunkSize: (uint)(KamekChunk.HeaderSize + code.Length),
+            codeBlob: code,
+            commands: commands);
+
+        var starts = ModFunctionDiscovery.DiscoverKamekFunctions(
+                Chunk(
+                    new KamekCommand(0, 0, KamekCommandId.WritePointer, true, 0x808DA0D0u, [0x0Cu]),
+                    new KamekCommand(8, 0, KamekCommandId.WritePointer, true, 0x808DA0D4u, [0x40u])),
+                moduleBase, code)
+            .ToDictionary(start => start.Address, start => start.Reason);
+
+        Assert.Equal("patched-in pointer to scheduled prologue", starts[moduleBase + 0x0C]);
+        Assert.False(starts.ContainsKey(moduleBase + 0x40));
+        Assert.DoesNotContain(
+            ModFunctionDiscovery.DiscoverKamekFunctions(Chunk(), moduleBase, code),
+            start => start.Address == moduleBase + 0x0C);
+    }
+
+    [Fact]
     public void DiscoversModuleBaseBctrThunk()
     {
         const uint moduleBase = 0x81200000u;
