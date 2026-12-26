@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 struct CpuContext;
@@ -21,8 +22,25 @@ inline constexpr uint32_t kSoundThreadMutex = kSoundThreadObject + 852u;
 // bool SoundThread::FrameProcess(): receive one message, run one block; false on shutdown.
 inline constexpr uint32_t kSoundThreadFrameProcess = 0x800A4AF0u;
 
-// Fixed at first use (config / environment); false on platforms that are not ready for it.
-bool Enabled();
+// Fixed at first use (flag files / environment). Asked several hundred times a frame, by every
+// interrupt section among others, so the answer is one load.
+inline constexpr int8_t kModeUnread = -1;
+inline constexpr int8_t kModeOff = 0;
+inline constexpr int8_t kModeOfflineRaces = 1;
+inline constexpr int8_t kModeAllRaces = 2;
+extern std::atomic<int8_t> g_mode;
+bool ReadMode();
+inline bool Enabled()
+{
+#if defined(MKW_PGO_GENERATE) || defined(__ANDROID__)
+    // A recording build counts executions in plain shared counters; two threads running the same
+    // code would lose counts and can leave a profile the compiler rejects. Android: not ready.
+    return false;
+#else
+    const int8_t mode = g_mode.load(std::memory_order_relaxed);
+    return mode == kModeUnread ? ReadMode() : mode != kModeOff;
+#endif
+}
 bool OnSoundThread();
 
 // OSSendMessage / OSReceiveMessage on the sound thread's queue. Return true when handled here.

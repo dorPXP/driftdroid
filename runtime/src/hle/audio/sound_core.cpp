@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -192,12 +193,12 @@ void ReportLongWait(const char* what, StatsClock::duration waited)
     if (reports.fetch_add(1, std::memory_order_relaxed) >= 60) {
         return;
     }
-    // Module-relative through a known function: <site> = <address of SoundCore::Enabled in the
+    // Module-relative through a known function: <site> = <address of SoundCore::OnSoundThread in the
     // ELF> + offset, for addr2line.
     const auto site = reinterpret_cast<uintptr_t>(g_mainSectionSite.load(std::memory_order_relaxed));
-    const auto anchor = reinterpret_cast<uintptr_t>(&Enabled);
+    const auto anchor = reinterpret_cast<uintptr_t>(&OnSoundThread);
     std::printf("[sound_core] still waiting after %.0f ms: %s (emulation thread's last interrupts-off site: "
-                "SoundCore::Enabled %+lld)\n",
+                "SoundCore::OnSoundThread %+lld)\n",
                 std::chrono::duration<double, std::milli>(waited).count(), what,
                 static_cast<long long>(site - anchor));
     std::fflush(stdout);
@@ -394,11 +395,15 @@ void EnqueueLocked(uint32_t message)
 // to the host thread from the countdown to the finish line; before and after that (menus, rooms,
 // race loading, results) the guest sound thread gets them and runs on the emulation thread as it
 // does with the core off. `sound_core_everywhere.flag` (Switch) or MKW_SOUND_CORE_EVERYWHERE=1
-// keeps the host thread on everywhere, for hunting that crash.
+// keeps the host thread on everywhere, for hunting that crash. (The same crash was later seen on
+// Android, which has no sound core.) Online races stay on the emulation thread unless asked for.
 constexpr uint32_t kRaceInstancePointer = 0x809BD730u; // RaceManager; stage at +0x28
 constexpr uint32_t kRaceStageOffset = 0x28u;
 constexpr uint32_t kRaceStageCountdown = 1u;
 constexpr uint32_t kRaceStageRacing = 2u;
+constexpr uint32_t kRacedataPointer = 0x809BD728u;
+constexpr uint32_t kGameModeOffset = 0xB70u;
+constexpr uint32_t kLastOfflineGameMode = 5u; // 0-5: Grand Prix, VS, time trial, battle, mission, ghost race
 constexpr uint32_t kThreadStateOffset = 0x2C8u;
 constexpr uint32_t kThreadQueueOffset = 0x2DCu;
 constexpr uint16_t kThreadStateWaiting = 4u;
@@ -426,6 +431,14 @@ bool Everywhere()
     return everywhere;
 }
 
+bool OfflineGameMode()
+{
+    uint32_t racedata = 0;
+    uint32_t mode = 0;
+    return Memory::TryRead32(kRacedataPointer, racedata) && racedata != 0 &&
+           Memory::TryRead32(racedata + kGameModeOffset, mode) && mode <= kLastOfflineGameMode;
+}
+
 bool RaceUnderWay()
 {
     uint32_t race = 0;
@@ -451,7 +464,9 @@ bool g_routedToHost = false;
 // thread parked.
 bool RouteToHostLocked()
 {
-    const bool want = Everywhere() || RaceUnderWay();
+    const bool want =
+        Everywhere() ||
+        (RaceUnderWay() && (g_mode.load(std::memory_order_relaxed) == kModeAllRaces || OfflineGameMode()));
     if (want == g_routedToHost) {
         return g_routedToHost;
     }
@@ -466,41 +481,41 @@ bool RouteToHostLocked()
 
 } // namespace
 
-bool Enabled()
+std::atomic<int8_t> g_mode{kModeUnread};
+
+bool ReadMode()
 {
-#if defined(MKW_PGO_GENERATE)
-    // A recording build counts executions in plain shared counters; two threads running the same
-    // code would lose counts and can leave a profile the compiler rejects.
-    return false;
-#elif defined(__SWITCH__)
-    // Off unless `sdmc:/switch/WiiCompiled/sound_core.flag` exists. It is faster, but Retro Rewind
-    // online is not safe with it: test32 froze at the Retro WFC login (fixed: SoundMutex), and
-    // after that fix rooms and race starts still crashed with it on (2026-10-22: a Mii head built
-    // with garbage model holders, then EGG's heap list found corrupted) and never with it off.
-    // `no_sound_core.flag` wins over it.
-    static const bool enabled = [] {
-        if (std::FILE* off = std::fopen("sdmc:/switch/WiiCompiled/no_sound_core.flag", "r")) {
-            std::fclose(off);
-            std::printf("[sound_core] turned off by no_sound_core.flag\n");
+    int8_t mode = kModeOff;
+#if defined(__SWITCH__)
+    // Offline races by default. `sound_core.flag` also turns it on for online races, where it has
+    // not been tested since the crashes of 2026-10-22; `no_sound_core.flag` turns it off and wins.
+    const auto exists = [](const char* path) {
+        std::FILE* file = std::fopen(path, "r");
+        if (file == nullptr) {
             return false;
         }
-        if (std::FILE* on = std::fopen("sdmc:/switch/WiiCompiled/sound_core.flag", "r")) {
-            std::fclose(on);
-            std::printf("[sound_core] turned on by sound_core.flag\n");
-            return true;
-        }
-        return false;
-    }();
-    return enabled;
-#elif defined(__ANDROID__)
-    return false;
+        std::fclose(file);
+        return true;
+    };
+    if (exists("sdmc:/switch/WiiCompiled/no_sound_core.flag")) {
+        std::printf("[sound_core] turned off by no_sound_core.flag\n");
+    } else if (exists("sdmc:/switch/WiiCompiled/sound_core.flag")) {
+        mode = kModeAllRaces;
+        std::printf("[sound_core] on in online races too (sound_core.flag)\n");
+    } else {
+        mode = kModeOfflineRaces;
+    }
 #else
-    static const bool enabled = [] {
-        const char* value = std::getenv("MKW_SOUND_CORE");
-        return value != nullptr && value[0] == '1';
-    }();
-    return enabled;
+    const char* value = std::getenv("MKW_SOUND_CORE");
+    if (value != nullptr && value[0] == '1') {
+        mode = kModeAllRaces;
+    } else if (value != nullptr && std::strcmp(value, "offline") == 0) {
+        mode = kModeOfflineRaces;
+    }
 #endif
+    int8_t unread = kModeUnread;
+    g_mode.compare_exchange_strong(unread, mode, std::memory_order_relaxed);
+    return g_mode.load(std::memory_order_relaxed) != kModeOff;
 }
 
 bool OnSoundThread()

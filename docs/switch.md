@@ -81,19 +81,20 @@ Empty files in `/switch/WiiCompiled/`:
 
 | File | Effect |
 |---|---|
-| `sound_core.flag` | Runs the game's sound engine on its own CPU core (about 2 ms less per frame in a race). Experimental and off by default: Retro Rewind online crashes with it (rooms, race starts). `no_sound_core.flag` overrides it. |
+| `sound_core.flag` | The game's sound engine runs on its own CPU core during offline races (about 2 ms less per frame, measured 2026-10-13). This file turns that on for online races too, which is untested since Retro Rewind rooms and race starts crashed in October. |
+| `no_sound_core.flag` | Never use the separate core for the sound engine. Wins over `sound_core.flag`. |
 | `profile.flag` | Writes CPU profile windows for performance work (`profile_windows/`). Costs some speed. |
 
 ## Troubleshooting with the log
 
 - `[sound_core] still waiting after N ms: ...` - a wait between the game and the sound thread is
   taking long. It names the wait and the place where the game last turned interrupts off
-  (`SoundCore::Enabled +offset`: add the offset to that function's address in the `.elf`). Waits no
+  (`SoundCore::OnSoundThread +offset`: add the offset to that function's address in the `.elf`). Waits no
   longer give up: older builds printed `gave up waiting` and went on unprotected, which let both
   threads change the same data at once. `[sound_core] ignored an unlock of the sound mutex by a
   thread that does not hold it` means the game released that lock without holding it (on Switch
-  that used to jam the lock and freeze the Retro WFC login; fixed). Retro Rewind online still
-  crashes with the sound core on, so it stays off by default.
+  that used to jam the lock and freeze the Retro WFC login; fixed). Online races do not use
+  the sound core unless `sound_core.flag` is there.
 - `[nand] SaveRegion: save from region N restamped as PAL` - an imported save was converted, see
   Saves above.
 - A crash writes `[switch-crash]` lines with the program counter and link register relative to the
