@@ -10,9 +10,15 @@ namespace DriftDroidBuilder;
 /// RetroRewind.nro). Without it the build is quicker; its code is still fetched and translated,
 /// because the base game's translation depends on it.</param>
 /// <param name="RetroRewindVersion">Build for this Retro Rewind release instead of the newest.</param>
-public sealed record BuildRequest(string Disc, bool Android, bool Switch, bool RetroRewind, string? RetroRewindVersion);
+/// <param name="Mods">Other mods to make, each from the player's own download (Mods.cs).</param>
+/// <param name="BaseGame">Make the original game (and Retro Rewind). Off to add only mods to a
+/// DriftDroid that has them already.</param>
+public sealed record BuildRequest(string Disc, bool Android, bool Switch, bool RetroRewind, string? RetroRewindVersion,
+    IReadOnlyList<(Mod Mod, string Source)> Mods, bool BaseGame = true);
 
-public sealed record BuildResult(string? AndroidPack, List<string> SwitchFiles, RetroRewindSource.Code RetroRewind);
+/// <param name="RetroRewind">The Retro Rewind code built in; null when the original game was not made.</param>
+public sealed record BuildResult(string? AndroidPack, List<string> SwitchFiles, RetroRewindSource.Code? RetroRewind,
+    List<string> ModPacks);
 
 /// <summary>
 /// One build from a disc image to the finished files, shared by the window and the command line.
@@ -131,6 +137,15 @@ public static class Builder
 
         CheckInstall();
         var info = ReadToolkitInfo();
+        if (!request.BaseGame && request.Mods.Count == 0)
+        {
+            throw new BuildException("There is nothing to make: choose the original game, a mod or both.");
+        }
+        // Found out now rather than after an hour of building the rest.
+        foreach (var (mod, source) in request.Mods)
+        {
+            using var check = new ModSource(mod, source);
+        }
         var needed = NeededGb(request.Android, request.Switch);
         var free = FreeGb();
         if (free < needed && !SkipSpaceCheck)
@@ -152,20 +167,157 @@ public static class Builder
         Translation.ExtractGameFiles(request.Disc, repo);
         Cancel.ThrowIfRequested();
 
-        Log.Step(Stage.RetroRewind, $"{++number}. Getting Retro Rewind's game code");
-        var retroRewind = await Translation.FetchRetroRewindCodeAsync(repo, CacheDir, request.RetroRewindVersion);
-        Cancel.ThrowIfRequested();
-
-        Log.Step(Stage.Translate, $"{++number}. Translating the game code (15-40 minutes)");
-        Translation.Run(Path.Combine(ToolkitDir, "translator"), repo);
-
         Directory.CreateDirectory(OutputDir);
         var jobs = CompileJobs();
         string? pack = null;
         var nros = new List<string>();
+        RetroRewindSource.Code? retroRewind = null;
+        if (request.BaseGame)
+        {
+            (pack, nros, retroRewind) = await BuildBaseGameAsync(request, repo, jobs, info, () => ++number);
+        }
+
+        var modPacks = new List<string>();
+        if (request.Mods.Count > 0)
+        {
+            Log.Step(Stage.Mods, $"{++number}. Building the mods");
+            if (request.BaseGame)
+            {
+                // Finished with; the mods need the space.
+                DeleteFolder(Path.Combine(WorkDir, "android"));
+                DeleteFolder(Path.Combine(WorkDir, "switch"));
+            }
+            foreach (var (mod, source) in request.Mods)
+            {
+                await BuildModAsync(request, mod, source, jobs, info, modPacks, nros);
+            }
+        }
+
+        Log.Step(Stage.Done, "Done");
+        if (pack != null)
+        {
+            Log.Info("Android: copy the game pack .zip to your phone, open DriftDroid and tap \"Import game pack\".");
+        }
+        if (modPacks.Count > 0)
+        {
+            Log.Info("Android mods: copy the mod pack .zip and the mod's own download to your phone, and tap \"Import game pack\" for the mod pack.");
+        }
+        if (request.Switch)
+        {
+            if (request.BaseGame)
+            {
+                Log.Info("Switch: copy DriftDroid.nro to /switch/ on the SD card.");
+            }
+            if (nros.Any(f => Path.GetFileName(f) != "DriftDroid.nro"))
+            {
+                Log.Info("Switch: copy the other .nro files to /switch/WiiCompiled/ on the SD card.");
+            }
+            if (request.Mods.Count > 0)
+            {
+                Log.Info("Switch mods: unpack each mod's own download onto the SD card, as for a Wii.");
+            }
+        }
+        Log.Info("You can delete the 'work' folder now to free space.");
+        return new BuildResult(pack, nros, retroRewind, modPacks);
+    }
+
+    private static void DeleteFolder(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    /// <summary>One mod, start to finish in a work folder of its own: with another mod's changes in it
+    /// the original game's code comes out different too, so nothing is shared with the other games.</summary>
+    private static async Task BuildModAsync(BuildRequest request, Mod mod, string source, int jobs, ToolkitInfo info,
+        List<string> packs, List<string> nros)
+    {
+        Log.Info($"\n{mod.Name} {mod.Release}");
+        var work = Path.Combine(WorkDir, mod.Id);
+        var repo = Path.Combine(work, "repo");
+        Files.CopyDirectory(Path.Combine(ToolkitDir, "repo"), repo);
+        Translation.ExtractGameFiles(request.Disc, repo);
+        using (var files = new ModSource(mod, source))
+        {
+            files.CopyTo(repo);
+        }
+        Cancel.ThrowIfRequested();
+        Translation.Run(Path.Combine(ToolkitDir, "translator"), repo, mod);
+
         if (request.Android)
         {
-            Log.Step(Stage.Android, $"{++number}. Building for Android (30-90 minutes)");
+            Log.Info($"  building {mod.Name} for Android...");
+            var llvm = await Toolchains.AndroidAsync(CacheDir);
+            var dir = Path.Combine(work, "android");
+            Files.CopyDirectory(Path.Combine(ToolkitDir, "android", "prebuilt"), dir);
+            BuildModProgram("android", repo, dir, llvm, jobs);
+            var pack = Path.Combine(OutputDir, $"DriftDroid-{mod.FileName}-{info.Version}.zip");
+            await WritePackAsync(pack, dir, llvm, new[] { ("libRetroRewind.so", mod.Library) }, new
+            {
+                toolkit = info.Id,
+                version = info.Version,
+                mod = new
+                {
+                    id = mod.Id,
+                    name = mod.Name,
+                    release = mod.Release,
+                    library = mod.Library,
+                    folder = mod.Folder,
+                    xml = mod.Xml,
+                    codeSha256 = mod.CodeSha256,
+                },
+            });
+            packs.Add(pack);
+            DeleteFolder(dir);
+            Log.Info($"\n{mod.Name} for Android ready:\n  {pack}");
+        }
+        if (request.Switch)
+        {
+            Log.Info($"  building {mod.Name} for Switch...");
+            var dkp = Toolchains.Switch();
+            var dir = Path.Combine(work, "switch");
+            Files.CopyDirectory(Path.Combine(ToolkitDir, "switch", "prebuilt"), dir);
+            BuildModProgram("switch", repo, dir, dkp, jobs);
+            var nro = SwitchPackaging.MakeModNro(ToolkitDir, dir, dkp, OutputDir, mod);
+            nros.Add(nro);
+            Log.Info($"\n{mod.Name} for Switch ready:\n  {nro}");
+        }
+        DeleteFolder(work);
+    }
+
+    /// <summary>Compiles and links the program with mod code in it, and nothing else.</summary>
+    private static void BuildModProgram(string platform, string repo, string dir, string toolchain, int jobs)
+    {
+        var plan = BuildPlan.Load(Path.Combine(ToolkitDir, platform, "plan.json"));
+        var runner = new PlanRunner(plan, repo, dir, toolchain, Path.Combine(ToolkitDir, "pgo"))
+        {
+            SkipGroup = id => id.StartsWith("WiiCompiled.dir:", StringComparison.Ordinal) ||
+                              id.StartsWith("mkw_base_sensitive.dir:", StringComparison.Ordinal),
+            SkipStep = output => output is "libWiiCompiled.so" or "libGameCombined.so" or "WiiCompiled.elf",
+        };
+        runner.Compile(jobs);
+        Log.Progress("Linking", null);
+        runner.RunSteps("", "");
+    }
+
+    /// <summary>The original game with (when asked for) Retro Rewind, for every chosen platform.</summary>
+    private static async Task<(string? Pack, List<string> Nros, RetroRewindSource.Code RetroRewind)> BuildBaseGameAsync(
+        BuildRequest request, string repo, int jobs, ToolkitInfo info, Func<int> next)
+    {
+        Log.Step(Stage.RetroRewind, $"{next()}. Getting Retro Rewind's game code");
+        var retroRewind = await Translation.FetchRetroRewindCodeAsync(repo, CacheDir, request.RetroRewindVersion);
+        Cancel.ThrowIfRequested();
+
+        Log.Step(Stage.Translate, $"{next()}. Translating the game code (15-40 minutes)");
+        Translation.Run(Path.Combine(ToolkitDir, "translator"), repo);
+
+        string? pack = null;
+        var nros = new List<string>();
+        if (request.Android)
+        {
+            Log.Step(Stage.Android, $"{next()}. Building for Android (30-90 minutes)");
             var llvm = await Toolchains.AndroidAsync(CacheDir);
             pack = await BuildAndroidAsync(repo, Path.Combine(WorkDir, "android"), llvm, jobs, info,
                 request.RetroRewind ? retroRewind : null);
@@ -173,7 +325,7 @@ public static class Builder
         }
         if (request.Switch)
         {
-            Log.Step(Stage.Switch, $"{++number}. Building for Switch (30-90 minutes)");
+            Log.Step(Stage.Switch, $"{next()}. Building for Switch (30-90 minutes)");
             var dkp = Toolchains.Switch();
             var laterUpdates = await LaterConsoleUpdatesAsync(repo, retroRewind);
             nros = BuildSwitch(repo, Path.Combine(WorkDir, "switch"), dkp, jobs, request.RetroRewind, retroRewind.Sha256,
@@ -181,19 +333,7 @@ public static class Builder
             Log.Info("\nSwitch files ready:\n  " + string.Join("\n  ", nros));
         }
 
-        Log.Step(Stage.Done, "Done");
-        if (request.Android)
-        {
-            Log.Info("Android: copy the game pack .zip to your phone, open DriftDroid and tap \"Import game pack\".");
-        }
-        if (request.Switch)
-        {
-            Log.Info(request.RetroRewind
-                ? "Switch: copy DriftDroid.nro to /switch/ and RetroRewind.nro to /switch/WiiCompiled/ on the SD card."
-                : "Switch: copy DriftDroid.nro to /switch/ on the SD card.");
-        }
-        Log.Info("You can delete the 'work' folder now to free space.");
-        return new BuildResult(pack, nros, retroRewind);
+        return (pack, nros, retroRewind);
     }
 
     private static int CompileJobs()
@@ -238,32 +378,36 @@ public static class Builder
 
         Log.Info("  packing...");
         Log.Progress("Packing the game pack", null);
-        var strip = Path.Combine(bin, OperatingSystem.IsWindows() ? "llvm-strip.exe" : "llvm-strip");
         var pack = Path.Combine(OutputDir, $"DriftDroid-GamePack-{info.Version}.zip");
+        var libs = retroRewind != null ? new[] { "libWiiCompiled.so", "libGameCombined.so" } : new[] { "libWiiCompiled.so" };
+        await WritePackAsync(pack, dir, llvm, libs.Select(l => (l, l)), new
+        {
+            toolkit = info.Id,
+            version = info.Version,
+            retroRewind = retroRewind?.Version,
+            retroRewindCodeSha256 = retroRewind?.Sha256,
+        });
+        return pack;
+    }
+
+    /// <summary>A zip for the Android app: the built libraries, stripped, and what they are.</summary>
+    private static async Task WritePackAsync(string pack, string dir, string llvm,
+        IEnumerable<(string Built, string Packed)> libraries, object manifest)
+    {
+        var strip = Path.Combine(llvm, "bin", OperatingSystem.IsWindows() ? "llvm-strip.exe" : "llvm-strip");
         if (File.Exists(pack))
         {
             File.Delete(pack);
         }
-        using (var zip = ZipFile.Open(pack, ZipArchiveMode.Create))
+        using var zip = ZipFile.Open(pack, ZipArchiveMode.Create);
+        foreach (var (built, packed) in libraries)
         {
-            var libs = retroRewind != null ? new[] { "libWiiCompiled.so", "libGameCombined.so" } : new[] { "libWiiCompiled.so" };
-            foreach (var lib in libs)
-            {
-                var stripped = Path.Combine(dir, "stripped-" + lib);
-                Proc.RunChecked($"Stripping {lib}", strip, new[] { "--strip-unneeded", lib, "-o", stripped }, dir);
-                zip.CreateEntryFromFile(stripped, lib, CompressionLevel.Optimal);
-            }
-            var manifest = zip.CreateEntry("driftdroid-pack.json");
-            await using var writer = new StreamWriter(manifest.Open());
-            await writer.WriteAsync(JsonSerializer.Serialize(new
-            {
-                toolkit = info.Id,
-                version = info.Version,
-                retroRewind = retroRewind?.Version,
-                retroRewindCodeSha256 = retroRewind?.Sha256,
-            }));
+            var stripped = Path.Combine(dir, "stripped-" + built);
+            Proc.RunChecked($"Stripping {built}", strip, new[] { "--strip-unneeded", built, "-o", stripped }, dir);
+            zip.CreateEntryFromFile(stripped, packed, CompressionLevel.Optimal);
         }
-        return pack;
+        await using var writer = new StreamWriter(zip.CreateEntry("driftdroid-pack.json").Open());
+        await writer.WriteAsync(JsonSerializer.Serialize(manifest));
     }
 
     /// <summary>The Retro Rewind updates this Switch build is made for that its prebuilt downloader

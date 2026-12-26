@@ -18,10 +18,10 @@ import java.util.zip.ZipInputStream
  * with (assets/toolkit-id.txt, written by the release build).
  */
 internal object GamePack {
+    private val LIBRARY_NAME = Regex("lib[A-Za-z0-9]+\\.so")
     private const val BASE_LIBRARY = "libWiiCompiled.so"
     private const val RETRO_REWIND_LIBRARY = "libGameCombined.so"
-    val LIBRARIES = listOf(BASE_LIBRARY, RETRO_REWIND_LIBRARY)
-    private const val MANIFEST = "driftdroid-pack.json"
+    const val MANIFEST = "driftdroid-pack.json"
     const val BUILDER_URL = "https://github.com/dorPXP/driftdroid/releases/latest"
 
     fun directory(context: Context) = File(context.filesDir, "gamepack")
@@ -87,7 +87,7 @@ internal object GamePack {
                 var entry = zip.nextEntry
                 while (entry != null) {
                     val name = entry.name.substringAfterLast('/')
-                    if (!entry.isDirectory && (name in LIBRARIES || name == MANIFEST)) {
+                    if (!entry.isDirectory && (LIBRARY_NAME.matches(name) || name == MANIFEST)) {
                         File(staging, name).outputStream().use { out ->
                             val buffer = ByteArray(1 shl 20)
                             while (true) {
@@ -103,7 +103,9 @@ internal object GamePack {
                     entry = zip.nextEntry
                 }
             }
-            if (manifest == null || !File(staging, BASE_LIBRARY).isFile) {
+            // A mod pack is imported the same way, and leaves the game pack alone.
+            val mod = manifest?.let { ModGames.parse(it, expectedToolkitId(context)) }
+            if (manifest == null || !File(staging, mod?.library ?: BASE_LIBRARY).isFile) {
                 staging.deleteRecursively()
                 return "that isn't a DriftDroid game pack (make one with DriftDroid Builder on a PC)"
             }
@@ -115,6 +117,7 @@ internal object GamePack {
                 return "this game pack was made for DriftDroid $packVersion. Make a new one with the DriftDroid Builder " +
                     "that matches this version of the app."
             }
+            if (mod != null) return ModGames.storeCode(context, mod, staging)
             val dir = directory(context)
             val old = File(context.filesDir, "gamepack.old")
             old.deleteRecursively()

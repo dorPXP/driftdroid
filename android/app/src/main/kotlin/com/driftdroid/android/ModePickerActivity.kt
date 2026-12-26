@@ -809,6 +809,90 @@ class ModePickerActivity : Activity(), SheetThemed {
         }
     }
 
+    // --- Mods that are games of their own (ModGames.kt) ---
+
+    internal fun playModGame(mod: ModGames.ModGame) {
+        UiSounds.playClick(this)
+        when {
+            !mod.usable ->
+                DriftSheet.message(
+                    this,
+                    mod.name,
+                    T("This mod pack was made for a different version of DriftDroid. Make a new one with the DriftDroid Builder for this version and import it. The mod's files stay."),
+                )
+            !ModGames.hasFiles(this, mod) -> pickModGameFiles(mod)
+            else -> {
+                val intent = Intent(this, MainActivity::class.java)
+                intent.putExtra(MainActivity.EXTRA_PRODUCT, ModGames.product(mod))
+                startActivity(intent)
+            }
+        }
+    }
+
+    internal fun showModGameMenu(mod: ModGames.ModGame) {
+        val sheet = DriftSheet(this, mod.name, T("Release %s · offline only").format(mod.release))
+        sheet.action("Install the mod's files again", "From the .zip you downloaded") {
+            sheet.dismiss()
+            pickModGameFiles(mod)
+        }
+        sheet.action("Delete", "Its save is kept") {
+            sheet.dismiss()
+            DriftSheet.confirm(
+                this,
+                T("Delete %s?").format(mod.name),
+                "This removes the mod's files and its mod pack from the app. To play it again you'll need to import both again. Your save is kept.",
+                "Delete",
+                danger = true,
+            ) {
+                task(T("Deleting..."), { ModGames.delete(this, mod) }) { broadcast(Page.Data.INSTALL) }
+            }
+        }
+        sheet.show()
+    }
+
+    private fun pickModGameFiles(mod: ModGames.ModGame) {
+        val sheet = DriftSheet(this, mod.name, compact = true)
+        sheet.note(
+            T("This game needs the mod's own files: the same %s %s download you gave DriftDroid Builder. Copy that .zip to this phone and pick it here.")
+                .format(mod.name, mod.release),
+        )
+        sheet.button("Pick the .zip", DriftUi.Style.PRIMARY) {
+            sheet.dismiss()
+            openDocument { source -> if (source != null) installModGameFiles(mod, source) }
+        }
+        sheet.show()
+    }
+
+    private fun installModGameFiles(mod: ModGames.ModGame, source: Uri) {
+        // Several GB for the big ones: with the screen off, some phones stop the app halfway.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        installingModGames.add(mod.id)
+        broadcast(Page.Data.INSTALL)
+        task(T("Installing %s...").format(mod.name), { progress ->
+            var shown = -1L
+            ModGames.installFiles(this, mod, source) { bytes ->
+                val mb = bytes / (1 shl 20)
+                if (mb != shown) {
+                    shown = mb
+                    progress(T("%s MB").format(mb))
+                }
+            }
+        }) { result ->
+            installingModGames.remove(mod.id)
+            if (installingModGames.isEmpty()) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            val error = result.getOrElse { it.message ?: "unknown error" }
+            if (error == null) toast(T("%s is ready to play.").format(mod.name), Lx.Tone.PRIMARY)
+            else DriftSheet.message(this, mod.name, T("Install failed: %s").format(error))
+            broadcast(Page.Data.INSTALL)
+        }
+    }
+
+    private val installingModGames = mutableSetOf<String>()
+
+    internal fun isInstallingModGame(mod: ModGames.ModGame) = mod.id in installingModGames
+
     private fun launchProduct(product: String) {
         // The game code is either inside the APK or comes from a game pack made on a PC from the
         // player's disc (GamePack.kt). Without either, the player is told how to get one.

@@ -270,3 +270,14 @@ Tracks
 UI
 Other
 All
+# Mods that are games of their own (Switch launcher, PC builder)
+More games
+Files missing
+Files do not match
+Unpack the mod's download onto the SD card
+The mod's files on the card are another version
+Make this game with DriftDroid Builder and copy its .nro to /switch/WiiCompiled.
+Could not start this game from here.
+This is {0}, but another release of it. This builder supports {0} {1}: get that download, or look for a newer DriftDroid Builder.
+There is no {0} in there. Choose the .zip from the mod's own page (with a folder called {1} in it).
+That file is not a .zip the builder can read. Download it again.

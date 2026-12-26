@@ -166,8 +166,8 @@ AuroraVertexRepackMode VertexRepackModeForChoice(int choice) {
         // Repacking every draw is what fixes tracks and menus too and is confirmed good in the
         // original game. In Retro Rewind it made other karts and item boxes vanish for one
         // Adreno 840 tester, so automatic stays with the character-only form there.
-        return RuntimeProduct::IsRetroRewind() ? AURORA_VERTEX_REPACK_AUTO_CHARACTERS
-                                               : AURORA_VERTEX_REPACK_AUTO_ALL;
+        return RuntimeProduct::HasModCode() ? AURORA_VERTEX_REPACK_AUTO_CHARACTERS
+                                            : AURORA_VERTEX_REPACK_AUTO_ALL;
     }
 }
 #if defined(__SWITCH__)

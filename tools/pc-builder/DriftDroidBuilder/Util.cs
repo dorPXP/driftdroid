@@ -99,6 +99,7 @@ public enum Stage
     Translate,
     Android,
     Switch,
+    Mods,
     Done,
 }
 

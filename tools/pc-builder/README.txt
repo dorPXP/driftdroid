@@ -19,7 +19,7 @@ How to use it:
   2. Windows: double-click DriftDroidBuilder.exe.
      Linux: double-click DriftDroidBuilder, or run  ./DriftDroidBuilder  in a terminal.
   3. In the window: choose your disc image (or drag it onto the window), pick Android, Switch or
-     both, and press Start. It takes between 30 minutes and a couple of hours, depending on your
+     both, tick the games you want, and press Start. It takes between 30 minutes and a couple of hours, depending on your
      computer. The first time it also downloads the Android compiler (about 700 MB).
   4. When it is done, the window tells you what to copy where. The files are in the "output"
      folder:
@@ -42,6 +42,21 @@ Retro Rewind updates:
   update Retro Rewind and downloads it. It will not start Retro Rewind with files from a different
   release. After an update that changes only tracks or other files, choose Download again.
   To build for an older Retro Rewind release, add  --retro-rewind 6.13.3  (the version you want).
+
+Other mods (Item Fever 1.1.2, Mario Kart Wii Deluxe X.5):
+  Each mod becomes a game of its own in DriftDroid, with its own save. They are offline only.
+  DriftDroid cannot hand out these mods' files: download the mod from its own page (the Riivolution
+  version) and keep the .zip, you need it twice.
+  1. In the builder, tick the mod and choose its .zip. Untick Mario Kart Wii and Retro Rewind if your
+     DriftDroid already has them: then only the mod is made, which is quicker.
+  2. Android: copy DriftDroid-ItemFever-1.4.2.zip or DriftDroid-MKWDeluxe-1.4.2.zip AND the mod's own
+     .zip to your phone. In DriftDroid, tap "Import game pack" and pick the first. The mod's card
+     then appears on the Home page and asks for the second.
+     Switch: copy ItemFever.nro or MKWDeluxe.nro to /switch/WiiCompiled/, and unpack the mod's own
+     .zip onto the SD card as you would for a Wii. DriftDroid shows it under "More games".
+  Without the window:  ./DriftDroidBuilder --android --mods-only --mod item-fever=ItemFever.zip mkwii.iso
+  (the other one is  --mod mkw-deluxe=...).
+  Only these releases of the mods work. When a mod updates, it needs a newer DriftDroid Builder.
 
 A game pack only works with the DriftDroid version it was made for. When DriftDroid updates, get the
 matching builder and make a new pack.

@@ -20,5 +20,6 @@ bool SwitchRunLauncher();
 // The Retro Rewind pack folder (the one holding Binaries/Code.pul) on the SD card, or empty when
 // it is not there. Looks where a player would put it: unzipped next to the game data, or at the
 // root of the card exactly as on a Wii (sdmc:/RetroRewind6 beside sdmc:/riivolution).
+// In a mod's own program (mod_product.h) it is that mod's folder instead.
 std::string SwitchFindRetroRewindRoot();
 #endif

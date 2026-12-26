@@ -144,20 +144,20 @@ std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
     // Retro Rewind product applies it: overlaying the base product with the
     // pack's menu archives made "base game" boot as a half-Retro-Rewind build.
     const auto retroRewindRoot =
-        RuntimeProduct::IsRetroRewind() ? RuntimeConfigFile::RetroRewindRoot() : std::string{};
+        RuntimeProduct::HasModCode() ? RuntimeConfigFile::RetroRewindRoot() : std::string{};
 #if defined(__SWITCH__)
     // Nothing writes retro_rewind_root on Switch: the pack is found where the player copied it.
     // That is already a full "sdmc:/..." path - resolving it against the config folder, as below,
     // would glue the two together and silently find nothing.
-    if (retroRewindRoot.empty() && RuntimeProduct::IsRetroRewind()) {
+    if (retroRewindRoot.empty() && RuntimeProduct::HasModCode()) {
         if (const std::string found = SwitchFindRetroRewindRoot(); !found.empty()) {
-            RiivoAddRoot(overlays, fs::path(found), "Retro Rewind pack on the SD card");
+            RiivoAddRoot(overlays, fs::path(found), "mod pack on the SD card");
         }
     }
 #endif
     if (!retroRewindRoot.empty()) {
         RiivoAddRoot(overlays, RuntimeNandPath::ResolveConfiguredPath(retroRewindRoot),
-                     "canonical Retro Rewind installation");
+                     "installed mod pack");
     }
 
     for (const auto& root : RecompMod::DvdOverlayRoots()) {
@@ -365,6 +365,17 @@ void RiivoInitialize() {
     g_riivoState.overlays = RiivoDiscoverRoots();
     for (auto& overlay : g_riivoState.overlays) {
         overlay.patches = RiivoLoadPatchSet(overlay.root, g_riivoState);
+    }
+
+    // Retro Rewind's XML gives it a save of its own. Mods whose XML does not would write into the
+    // original game's: give those a folder beside Retro Rewind's, started from a copy of that save.
+    if (const auto* mod = RuntimeProduct::ActiveMod(); mod != nullptr && !g_riivoState.saveRedirect) {
+        g_riivoState.saveRedirect = RuntimeRiivolution::SaveRedirect{
+            RuntimeConfigFile::ApplicationDataDirectory() / "riivolution" / "save" / mod->id /
+                RiivoGameId().substr(0, 4),
+            true};
+        RT_LOG(RT_TAG_RIIVOLUTION) << "savegame redirect for " << mod->name << ": "
+                  << g_riivoState.saveRedirect->hostDirectory.string() << std::endl;
     }
 }
 

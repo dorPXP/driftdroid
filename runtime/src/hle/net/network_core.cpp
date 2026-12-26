@@ -669,11 +669,15 @@ extern "C" int32_t Network_HLE_OpenDevice(const char* path, uint32_t mode) {
     const bool isIpTop = std::strcmp(path, "/dev/net/ip/top") == 0;
     const bool isSsl = std::strcmp(path, "/dev/net/ssl") == 0;
     // KD and NCD provide local identity/configuration services even offline.
-    if ((isIpTop || isSsl) && !RuntimeConfigFile::NetworkEnabled(true)) {
+    // The Builder's other mods are offline only: their own servers are not supported, and with their
+    // changed items and tracks they have no business in a room of the original game.
+    const bool offlineMod = RuntimeProduct::ActiveMod() != nullptr;
+    if ((isIpTop || isSsl) && (offlineMod || !RuntimeConfigFile::NetworkEnabled(true))) {
         static bool reported = false;
         if (!reported) {
             reported = true;
-            NetFail("networking is disabled in Config.toml; online play is unavailable");
+            NetFail(offlineMod ? "this mod is offline only"
+                               : "networking is disabled in Config.toml; online play is unavailable");
         }
         return 0;
     }

@@ -37,7 +37,31 @@ public static class Translation
         return RetroRewindSource.FetchAsync(pinnedVersion, Path.Combine(binaries, "Code.pul"), cache);
     }
 
-    public static void Run(string translatorDir, string repo)
+    /// <summary>Which mod's code is translated along with the game's.</summary>
+    private sealed record Target(string Profile, string Name, string Root, bool Online);
+
+    public static void Run(string translatorDir, string repo) =>
+        Run(translatorDir, repo, new Target("retro-rewind", "Retro Rewind", "PulsarPacks/completed/RetroRewind/RetroRewind6", true));
+
+    /// <summary>The same steps for another mod, which takes Retro Rewind's place in the generated
+    /// code: the recorded build steps and the runtime know only one mod's folders.</summary>
+    public static void Run(string translatorDir, string repo, Mod mod)
+    {
+        // The toolkit's copy of this folder holds Retro WFC's part of Retro Rewind.
+        var output = Path.Combine(repo, ModOutput);
+        if (Directory.Exists(output))
+        {
+            Directory.Delete(output, recursive: true);
+        }
+        Run(translatorDir, repo, new Target(mod.Id, mod.Name, $"PulsarPacks/completed/{mod.PackFolder}/{mod.Folder}", false));
+        // Tells the prebuilt parts which mod they are running (runtime/include/mod_product.h).
+        File.WriteAllText(Path.Combine(repo, "generated", "build_shards", "retro_portable_sensitive", "mod_identity.cpp"),
+            $"// Written by DriftDroid Builder.\nextern \"C\" const char* RuntimeBuiltModId() {{ return \"{mod.Id}\"; }}\n");
+    }
+
+    private const string ModOutput = "build/mods/retro_rewind_full_cpp";
+
+    private static void Run(string translatorDir, string repo, Target target)
     {
         var translator = Path.Combine(translatorDir, OperatingSystem.IsWindows() ? "Translator.Cli.exe" : "Translator.Cli");
         if (!File.Exists(translator))
@@ -50,14 +74,13 @@ public static class Translation
         // gives exactly the code the DriftDroid releases are built and tested with.
         for (var pass = 1; pass <= 2; pass++)
         {
-            RunPass(translator, repo, threads, pass);
+            RunPass(translator, repo, threads, pass, target);
         }
     }
 
-    private static void RunPass(string translator, string repo, string threads, int pass)
+    private static void RunPass(string translator, string repo, string threads, int pass, Target target)
     {
         const string project = "projects/mkwii/recomp.yml";
-        const string rr = "PulsarPacks/completed/RetroRewind/RetroRewind6";
 
         var step = 0;
         void Step(string label, params string[] args)
@@ -76,18 +99,26 @@ public static class Translation
             "--threads", threads);
         Step("indexing", "emit-base-manifest", "--project", project, "--out", "build/base", "--functions-dir",
             "generated/functions", "--translation-output-metadata", "generated/base_translation_output.json", "--region", "P");
-        Step("translating Retro Rewind", "translate-mod", "--project", project, "--profile", "retro-rewind",
-                "--base-manifest", "build/base/mkwii_base_manifest.json", "--base-translation-output-metadata",
-                "generated/base_translation_output.json", "--code-pul", $"{rr}/Binaries/Code.pul", "--mod-root", rr,
-                "--mod-name", "Retro Rewind", "--region", "P", "--out", "build/mods/retro_rewind_full_cpp",
-                "--prefer-cached-inputs", "--emit-cpp", "--threads", threads);
+        var mod = new List<string>
+        {
+            "translate-mod", "--project", project, "--profile", target.Profile,
+            "--base-manifest", "build/base/mkwii_base_manifest.json", "--base-translation-output-metadata",
+            "generated/base_translation_output.json", "--code-pul", $"{target.Root}/Binaries/Code.pul", "--mod-root",
+            target.Root, "--mod-name", target.Name, "--region", "P", "--out", ModOutput,
+            "--prefer-cached-inputs", "--emit-cpp", "--threads", threads,
+        };
+        if (!target.Online)
+        {
+            mod.Add("--skip-retro-wfc");
+        }
+        Step($"translating {target.Name}", mod.ToArray());
         Step("game data", "generate-data-init", "--project", project);
         var shards = new List<string>
         {
             "emit-build-shards", "--project", project, "--base-metadata", "generated/base_translation_output.json",
             "--base-functions-dir", "generated/functions", "--native-source-dir", "runtime/src", "--out", "generated/build_shards",
-            "--resolved-profile", "build/mods/retro_rewind_full_cpp/resolved_dispatch_profile.json",
-            "--retro-cpp-dir", "build/mods/retro_rewind_full_cpp/cpp",
+            "--resolved-profile", $"{ModOutput}/resolved_dispatch_profile.json",
+            "--retro-cpp-dir", $"{ModOutput}/cpp",
         };
         Step("splitting into build pieces", shards.ToArray());
     }

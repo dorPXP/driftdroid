@@ -10,7 +10,8 @@ namespace DriftDroidBuilder;
 ///
 /// Started without options (or with a disc image dropped on it) it opens its window. The options
 /// below run it in the terminal instead: --android/--switch build (--no-retro-rewind leaves
-/// Retro Rewind out), --console asks in the terminal,
+/// Retro Rewind out, --mod ID=DOWNLOAD adds another mod from its .zip or folder, --mods-only makes
+/// only those), --console asks in the terminal,
 /// --check-disc and --check-retro-rewind only check the inputs.
 /// </summary>
 public static class Program
@@ -81,6 +82,21 @@ public static class Program
             Console.WriteLine($"{check.Title}: {check.Detail}");
             return check.Ok ? 0 : 1;
         }
+        if (args.Length == 3 && args[0] == "--check-mod" && Mod.Find(args[1]) is { } modToCheck)
+        {
+            // Support: tells whether a mod's download is the one the builder can use.
+            try
+            {
+                using var source = new ModSource(modToCheck, args[2]);
+                Console.WriteLine($"{modToCheck.Name} {modToCheck.Release}: ready");
+                return 0;
+            }
+            catch (BuildException e)
+            {
+                Console.WriteLine(e.Message);
+                return 1;
+            }
+        }
         if (args.Length == 4 && args[0] == "--check-console-updates")
         {
             // Support: what a Switch build would tell the console about the updates after a release.
@@ -137,7 +153,7 @@ public static class Program
             var disc = args.Where((a, i) => !(iconAt >= 0 && i == iconAt + 1)).FirstOrDefault(File.Exists) ?? AskForDisc();
             var (android, nswitch) = AskTargets(args);
             await Builder.RunAsync(new BuildRequest(disc, android, nswitch, !args.Contains("--no-retro-rewind"),
-                PinnedRetroRewind(args)));
+                PinnedRetroRewind(args), ChosenMods(args), !args.Contains("--mods-only")));
             Pause();
             return 0;
         }
@@ -176,6 +192,31 @@ public static class Program
     {
         var at = Array.IndexOf(args, "--retro-rewind");
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+    }
+
+    /// <summary>"--mod item-fever=ItemFever.zip", once per mod.</summary>
+    private static List<(Mod, string)> ChosenMods(string[] args)
+    {
+        var chosen = new List<(Mod, string)>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] != "--mod")
+            {
+                continue;
+            }
+            var parts = i + 1 < args.Length ? args[i + 1].Split('=', 2) : Array.Empty<string>();
+            if (parts.Length != 2 || Mod.Find(parts[0]) is not { } mod)
+            {
+                throw new BuildException("--mod needs a mod and its download, for example --mod item-fever=ItemFever.zip. " +
+                                         $"The mods: {string.Join(", ", Mod.All.Select(m => m.Id))}.");
+            }
+            if (!File.Exists(parts[1]) && !Directory.Exists(parts[1]))
+            {
+                throw new BuildException($"Can't find '{parts[1]}'.");
+            }
+            chosen.Add((mod, parts[1]));
+        }
+        return chosen.DistinctBy(c => c.Item1).ToList();
     }
 
     private static (bool Android, bool Switch) AskTargets(string[] args)

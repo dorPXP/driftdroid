@@ -66,3 +66,52 @@ profiles:
         - section: Retro Rewind
           option: Pack
           choice: 1
+  item-fever:
+    enabled: true
+    requires_game_id: RMCP01
+    requires_dol_sha256: 80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05
+    code_pul: PulsarPacks/completed/ItemFever/ItemFever/Binaries/Code.pul
+    mod_root: PulsarPacks/completed/ItemFever/ItemFever
+    region: P
+    module_guest_base: 0x81800000
+    module_link_base: 0x803992E0
+    output: build/mods/item_fever_full_cpp
+    riivolution:
+      xml: ../riivolution/ItemFever.xml
+      options:
+        - section: Item Fever
+          option: Item Fever
+          choice: 1
+    runtime_patched_instructions:
+      - 0x8079992C  # Item::Manager::Update: item limit (addi r0, r27, -30 / -100)
+      - 0x80799AB0  # Item::Manager::UpdateTotalItemCountMinus30: the same limit
+      - 0x807A7B94  # Item::ObjFIB::InitSelf: two calls the Fake Item Box setting switches off
+      - 0x807A7BAC
+  mkw-deluxe:
+    enabled: true
+    requires_game_id: RMCP01
+    requires_dol_sha256: 80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05
+    code_pul: PulsarPacks/completed/Deluxe/mkwdx/Binaries/Code.pul
+    mod_root: PulsarPacks/completed/Deluxe/mkwdx
+    region: P
+    module_guest_base: 0x81800000
+    module_link_base: 0x803992E0
+    output: build/mods/mkw_deluxe_full_cpp
+    riivolution:
+      xml: ../riivolution/Deluxe.xml
+      options:
+        - section: MKW Deluxe
+          option: Pack
+          choice: 1
+    runtime_patched_instructions:
+      - 0x80633D4C  # GPReplayHUD::GetEnabledCtrlRaceBases: li r3, 4 or 0x87E
+      - 0x807CB2F0  # rlwinm r0, r0, 2, 31, 31 or li r0, 0
+    skipped_mod_functions:
+      - 0x8180EA98  # writes its online server patches into the game's login code; offline build
+    mod_code_replacements:
+      - address: 0x818012C0      # LR left by the call at 0x807EB640, plus 0xA4: always 0x807EB6E8
+        original: 0x4E800420     # bctr
+        replacement: 0x4AFEA428  # b 0x807EB6E8
+      - address: 0x81800948      # mflr r12; mtctr r12; bctr is a plain return
+        original: 0x4E800420
+        replacement: 0x4E800020  # blr

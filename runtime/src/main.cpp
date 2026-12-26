@@ -1170,7 +1170,9 @@ const std::filesystem::path& GetRunLogDirectory() {
         const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
 
         std::ostringstream name;
-        name << (RuntimeProduct::IsRetroRewind() ? "retro_rewind" : "base")
+        name << (RuntimeProduct::ActiveMod() != nullptr ? RuntimeProduct::ActiveMod()->id
+                 : RuntimeProduct::HasModCode()         ? "retro_rewind"
+                                                        : "base")
              << "_" << secs << "_pid" << pid;
         const std::filesystem::path directory = logRoot / name.str();
         std::filesystem::create_directories(directory, ec);
@@ -2531,7 +2533,7 @@ int RuntimeMain(int argc, char** argv) {
         // combined library activates the profile when the app picks a game; a standalone product
         // (desktop, Switch) has to do it here, or Retro Rewind starts with none of that applied and
         // dies on the first call into the module. A no-op when the profile is already active.
-        RecompMod::ActivateProfile(RuntimeProduct::IsRetroRewind() ? "retro_rewind" : "base");
+        RecompMod::ActivateProfile(RuntimeProduct::HasModCode() ? "retro_rewind" : "base");
         RuntimeConfigFile::LogLoadedConfig();
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();

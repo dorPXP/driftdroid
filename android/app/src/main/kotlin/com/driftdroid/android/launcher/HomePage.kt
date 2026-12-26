@@ -10,6 +10,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.driftdroid.android.ModGames
 import com.driftdroid.android.ModManager
 import com.driftdroid.android.ModePickerActivity
 import com.driftdroid.android.R
@@ -31,6 +32,8 @@ internal class HomePage(host: ModePickerActivity) : Page(host) {
 
     private lateinit var baseCard: GameCard
     private lateinit var retroCard: GameCard
+    private lateinit var modGames: LinearLayout
+    private var modGameCards = mapOf<String, GameCard>()
     private lateinit var onlineTile: Tile
     private lateinit var racerTile: Tile
     private lateinit var modsTile: Tile
@@ -52,6 +55,9 @@ internal class HomePage(host: ModePickerActivity) : Page(host) {
             games.addView(baseCard.root, Lx.lp(context, 0f, -2f, 1f, start = 8f))
             column.addView(games)
         }
+
+        modGames = Lx.vbox(context)
+        column.addView(modGames)
 
         column.addView(Lx.section(context, "Trackside"), Lx.lp(context, top = 28f, bottom = 12f))
         onlineTile = Tile(Icon.PUBLIC, T("Online now")) { host.navigate(Tab.ROOMS) }
@@ -136,6 +142,57 @@ internal class HomePage(host: ModePickerActivity) : Page(host) {
             onPrimary = { host.playRetroRewind() },
             menu = if (retroInstalled && !busy) ({ host.showRetroRewindMenu() }) else null,
         )
+        refreshModGames(romReady)
+    }
+
+    /** A card for each mod pack that is in, below the two games. */
+    private fun refreshModGames(romReady: Boolean) {
+        val mods = ModGames.installed(context)
+        if (modGameCards.keys != mods.map { it.id }.toSet()) {
+            modGames.removeAllViews()
+            modGameCards = mods.associate { mod ->
+                val art =
+                    when (mod.id) {
+                        "item-fever" -> R.drawable.channel_item_fever
+                        "mkw-deluxe" -> R.drawable.channel_mkw_deluxe
+                        else -> R.drawable.channel_mkwii
+                    }
+                mod.id to GameCard(art, mod.name)
+            }
+            val cards = modGameCards.values.toList()
+            if (compact) {
+                cards.forEach { modGames.addView(it.root, Lx.lp(context, top = 12f)) }
+            } else {
+                for (pair in cards.chunked(2)) {
+                    val row = Lx.hbox(context, Gravity.TOP)
+                    row.addView(pair[0].root, Lx.lp(context, 0f, -2f, 1f, end = 8f))
+                    // An empty half keeps a single card as wide as the ones above it.
+                    row.addView(pair.getOrNull(1)?.root ?: View(context), Lx.lp(context, 0f, -2f, 1f, start = 8f))
+                    modGames.addView(row, Lx.lp(context, top = 16f))
+                }
+            }
+        }
+        for (mod in mods) {
+            val installing = host.isInstallingModGame(mod)
+            val hasFiles = ModGames.hasFiles(context, mod)
+            val ready = mod.usable && hasFiles && romReady && !installing
+            modGameCards.getValue(mod.id).set(
+                ready = ready,
+                status =
+                    when {
+                        installing -> T("Installing...")
+                        !mod.usable -> T("Needs a new mod pack")
+                        !hasFiles -> T("Needs the mod's own .zip")
+                        !romReady -> T("Needs your disc image (.iso or .wbfs)")
+                        else -> T("Ready · offline only")
+                    },
+                primaryLabel = if (mod.usable && hasFiles) "Play" else "Install",
+                primaryIcon = if (mod.usable && hasFiles) Icon.PLAY else Icon.FOLDER,
+                primaryEnabled = !installing,
+                onPrimary = { host.playModGame(mod) },
+                menu = if (!installing) ({ host.showModGameMenu(mod) }) else null,
+            )
+        }
     }
 
     private fun refreshOnline() {

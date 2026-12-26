@@ -3,9 +3,9 @@
 namespace RuntimeProduct {
 
 const Descriptor& Active() noexcept {
-    static constexpr Descriptor descriptor{
+    static const Descriptor descriptor{
         Kind::RetroRewind,
-        "Retro Rewind",
+        ModProduct::Built() != nullptr ? ModProduct::Built()->name : "Retro Rewind",
     };
     return descriptor;
 }

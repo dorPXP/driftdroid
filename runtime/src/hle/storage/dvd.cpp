@@ -945,8 +945,8 @@ extern "C" void DVDInit_8015EA1C()
     ScanDirectory(rootPath / "sys", "/sys/");
 
     const auto& overlays = RuntimeRiivolution::Overlays();
-    if (overlays.empty() && RuntimeProduct::IsRetroRewind()) {
-        RT_LOG(RT_TAG_DVD) << "WARNING: no Retro Rewind overlay root was found. "
+    if (overlays.empty() && RuntimeProduct::HasModCode()) {
+        RT_LOG(RT_TAG_DVD) << "WARNING: no overlay root was found for the mod. "
                      "File replacements (menu archives, karts, drivers, courses) will not apply "
                      "and the game will look and play like the unmodded disc. Set "
                      "[paths] retro_rewind_root in Config.toml "

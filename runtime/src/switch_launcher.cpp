@@ -521,6 +521,20 @@ Art g_logo{0, 720, 134, kLogoPixels};
 Art g_baseBanner{0, 840, 192, kBaseBannerPixels};
 Art g_retroBanner{0, 840, 192, kRetroBannerPixels};
 
+// DriftDroid's own art for the Builder's other mods. Their own is theirs, so it is not used here.
+constexpr unsigned char kItemFeverBannerPixels[] = {
+#embed "../assets/switch_launcher/channel_item_fever_840x192.rgba"
+};
+constexpr unsigned char kDeluxeBannerPixels[] = {
+#embed "../assets/switch_launcher/channel_mkw_deluxe_840x192.rgba"
+};
+Art g_itemFeverBanner{0, 840, 192, kItemFeverBannerPixels};
+Art g_deluxeBanner{0, 840, 192, kDeluxeBannerPixels};
+
+Art& ModBanner(const ModProduct::Mod& mod) {
+    return std::string_view(mod.id) == "item-fever" ? g_itemFeverBanner : g_deluxeBanner;
+}
+
 ImTextureID ArtTexture(Art& art) {
     if (art.texture == 0) {
         art.texture = aurora_imgui_add_texture(art.width, art.height, art.pixels);
@@ -783,6 +797,13 @@ struct BrowseEntry {
 constexpr const char* kThemeFile = "sdmc:/switch/WiiCompiled/theme.json";
 constexpr const char* kThemeFolder = "sdmc:/switch/WiiCompiled/Themes";
 
+struct ModOnCard {
+    const ModProduct::Mod* mod = nullptr;
+    bool app = false;       // its .nro is beside RetroRewind.nro
+    bool files = false;     // its folder is on the card
+    bool matching = false;  // and is the release this DriftDroid supports
+};
+
 struct Ui {
     std::vector<SwitchTheme::Theme> themes;  // presets first, then theme files found in the Themes folder
     bool themesLoaded = false;
@@ -807,6 +828,8 @@ struct Ui {
     bool retroRewindPack = false;  // the RetroRewind6 folder is on the card
     // Whether that pack's game code is the one this build was translated from.
     RetroPackState retroPackState = RetroPackState::Ready;
+    // The Builder's other mods that are on the card, as a program, as files or both (base game only).
+    std::vector<ModOnCard> modGames;
 
     // Import list
     std::vector<DiscImage> images;
@@ -947,13 +970,51 @@ bool RetroPackOutdated(const Ui& ui) {
     return ui.retroRewindPack && ui.retroPackState != RetroPackState::Ready;
 }
 
+constexpr const char* kModFilesMissing = "Unpack the mod's download onto the SD card";
+constexpr const char* kModFilesMismatch = "The mod's files on the card are another version";
 constexpr const char* kRetroMismatchNotice =
     "This DriftDroid was built for a different Retro Rewind. Copy that release's RetroRewind6 folder to the SD card.";
+
+std::string ModNroPath(const ModProduct::Mod& mod) {
+    return std::string("sdmc:/switch/WiiCompiled/") + mod.nro;
+}
+
+// The mod's folder on the card: where Riivolution has it, or beside DriftDroid's other files.
+std::string FindModRoot(const ModProduct::Mod& mod) {
+    for (const char* parent : {"sdmc:/", "sdmc:/switch/WiiCompiled/"}) {
+        const std::string root = std::string(parent) + mod.folder;
+        if (FileExists((root + "/Binaries/Code.pul").c_str())) {
+            return root;
+        }
+    }
+    return {};
+}
 
 void RefreshData(Ui& ui) {
     ui.dataState = SwitchImport::GetDataState(ui.dataRoot);
     const std::string retroRoot = SwitchFindRetroRewindRoot();
     ui.retroRewindPack = !retroRoot.empty();
+    if (const auto* mod = RuntimeProduct::ActiveMod()) {
+        // The console cannot download a mod's files, so another release's are never an update.
+        ui.retroPackState =
+            !ui.retroRewindPack || RetroRewindDownload::InstalledCodeSha256(retroRoot) == mod->codePulSha256
+                ? RetroPackState::Ready
+                : RetroPackState::NeedsMatchingPack;
+        ui.retroRewindApp = false;
+        return;
+    }
+    ui.modGames.clear();
+    if (!RuntimeProduct::HasModCode()) {
+        for (const auto& mod : ModProduct::kMods) {
+            ModOnCard found{&mod, FileExists(ModNroPath(mod).c_str())};
+            const std::string root = FindModRoot(mod);
+            found.files = !root.empty();
+            if (found.app || found.files) {
+                found.matching = found.files && RetroRewindDownload::InstalledCodeSha256(root) == mod.codePulSha256;
+                ui.modGames.push_back(found);
+            }
+        }
+    }
     ui.retroPackState = ui.retroRewindPack
         ? CheckRetroPack(RetroRewindDownload::InstalledCodeSha256(retroRoot), BuiltRetroCodeSha256(),
                          RetroRewindDownload::LatestCodeSha256())
@@ -961,8 +1022,9 @@ void RefreshData(Ui& ui) {
     ui.retroRewindApp = !RuntimeProduct::IsRetroRewind() && FileExists(kRetroRewindNro);
 }
 
-// Queues RetroRewind.nro to run when this program exits. False when the loader cannot do that.
-bool QueueRetroRewind() {
+// Queues another of DriftDroid's programs to run when this one exits. False when the loader cannot
+// do that.
+bool QueueProgram(const char* nro) {
     if (!envHasNextLoad()) {
         return false;
     }
@@ -970,8 +1032,8 @@ bool QueueRetroRewind() {
         std::fclose(flag);
     }
     char args[256];
-    std::snprintf(args, sizeof(args), "\"%s\"", kRetroRewindNro);
-    return R_SUCCEEDED(envSetNextLoad(kRetroRewindNro, args));
+    std::snprintf(args, sizeof(args), "\"%s\"", nro);
+    return R_SUCCEEDED(envSetNextLoad(nro, args));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1286,11 +1348,40 @@ void DrawHome(Ui& ui) {
 
     SectionLabel(64, 96, "Start grid");
     const float cw = 560, ch = 310, cy = 124;
-    const bool two = !retroRewind;
+    const auto* mod = RuntimeProduct::ActiveMod();
+    const bool two = !retroRewind && mod == nullptr;
     float cx = two ? 64.0f : 360.0f;
 
-    // Retro Rewind
-    {
+    if (mod != nullptr) {
+        // A mod's own program: the one game it holds.
+        const char* label = "Play";
+        const char* status = "Ready";
+        const bool ready = installed && ui.retroRewindPack && !RetroPackOutdated(ui);
+        if (!installed) {
+            label = "Install with ISO/WBFS";
+            status = "Install Mario Kart Wii first";
+        } else if (!ui.retroRewindPack) {
+            label = "Files missing";
+            status = kModFilesMissing;
+        } else if (!ready) {
+            label = "Files do not match";
+            status = kModFilesMismatch;
+        }
+        const CardResult r = GameCard("mod", ModBanner(*mod), cx, cy, cw, ch, mod->name, status,
+                                      ready ? Pal().good : Pal().warn, label, ready, false);
+        if (r.play) {
+            if (!installed) {
+                openImport();
+            } else if (!ready) {
+                Notify(ui, ui.retroRewindPack ? kModFilesMismatch : kModFilesMissing, Pal().bad, 8);
+            } else if (appletMode) {
+                Notify(ui, kAppletModeNotice, Pal().bad, 8);
+            } else {
+                ui.starting = true;
+            }
+        }
+    } else {
+        // Retro Rewind
         const char* label = "Play";
         bool primary = true;
         const char* status = "Ready";
@@ -1363,7 +1454,7 @@ void DrawHome(Ui& ui) {
                 }
             } else if (appletMode) {
                 Notify(ui, kAppletModeNotice, Pal().bad, 8);
-            } else if (QueueRetroRewind()) {
+            } else if (QueueProgram(kRetroRewindNro)) {
                 ui.quit = true;
             } else {
                 Notify(ui, "Could not start Retro Rewind from here.");
@@ -1373,6 +1464,7 @@ void DrawHome(Ui& ui) {
             Go(ui, Screen::RetroDialog);
         }
     }
+
     // Mario Kart Wii (only in the base game's launcher)
     if (two) {
         cx += cw + 32;
@@ -1398,14 +1490,45 @@ void DrawHome(Ui& ui) {
         }
     }
 
+    // The Builder's other mods take the row below the cards when any is on the card. Who is online
+    // is on the Rooms tab as well.
+    if (!ui.modGames.empty()) {
+        SectionLabel(64, 444, "More games");
+        const float gap = 32.0f;
+        const float n = static_cast<float>(ui.modGames.size());
+        const float mw = (1152.0f - gap * (n - 1)) / n;
+        float mx = 64;
+        for (const ModOnCard& game : ui.modGames) {
+            if (GreyButton(game.mod->id, game.mod->name, mx, 474, mw, 60)) {
+                if (!installed) {
+                    Notify(ui, "Install Mario Kart Wii first.");
+                } else if (!game.app) {
+                    Notify(ui, "Make this game with DriftDroid Builder and copy its .nro to /switch/WiiCompiled.",
+                           Pal().bad, 8);
+                } else if (!game.files) {
+                    Notify(ui, kModFilesMissing, Pal().bad, 8);
+                } else if (!game.matching) {
+                    Notify(ui, kModFilesMismatch, Pal().bad, 8);
+                } else if (appletMode) {
+                    Notify(ui, kAppletModeNotice, Pal().bad, 8);
+                } else if (QueueProgram(ModNroPath(*game.mod).c_str())) {
+                    ui.quit = true;
+                } else {
+                    Notify(ui, "Could not start this game from here.");
+                }
+            }
+            mx += mw + gap;
+        }
+    }
+
     // Trackside: who is online right now.
     static bool roomsAsked = false;
     if (!roomsAsked) {
         roomsAsked = true;
         StartRooms(ui, false);
     }
-    SectionLabel(64, 444, "Trackside");
-    {
+    if (ui.modGames.empty()) {
+        SectionLabel(64, 444, "Trackside");
         DetailPanel(64, 474, 1152, 60);
         const ImVec2 gc = g.P(100, 504);
         g.dl->AddCircle(gc, 14.0f * g.s, Pal().muted, 0, 2.5f * g.s);
@@ -1912,7 +2035,7 @@ void DrawDone(Ui& ui) {
         }
     } else if (ui.resultOk) {
         if (Button("##play", "Play now", nullptr, bx, by, bw, 74, Tone::Primary, true, ui.focusPending)) {
-            if (RuntimeProduct::IsRetroRewind() && (!ui.retroRewindPack || RetroPackOutdated(ui))) {
+            if (RuntimeProduct::HasModCode() && (!ui.retroRewindPack || RetroPackOutdated(ui))) {
                 Go(ui, Screen::Home);  // the Retro Rewind card there offers the pack
             } else {
                 ui.starting = true;
@@ -4513,7 +4636,7 @@ bool SwitchRunLauncher() {
     // is up while Retro Rewind starts instead of a black screen.
     if (FileExists(kSkipLauncherFlag)) {
         std::remove(kSkipLauncherFlag);
-        if (RuntimeProduct::IsRetroRewind() && ui.dataState == DataState::Ready && ui.retroRewindPack &&
+        if (RuntimeProduct::HasModCode() && ui.dataState == DataState::Ready && ui.retroRewindPack &&
             !RetroPackOutdated(ui)) {
             ui.starting = true;
         }
@@ -4582,6 +4705,9 @@ bool SwitchRunLauncher() {
 }
 
 std::string SwitchFindRetroRewindRoot() {
+    if (const auto* mod = RuntimeProduct::ActiveMod()) {
+        return FindModRoot(*mod);
+    }
     static constexpr const char* kCandidates[] = {
         "sdmc:/switch/WiiCompiled/RetroRewind6",
         "sdmc:/switch/WiiCompiled/RetroRewind/RetroRewind6",

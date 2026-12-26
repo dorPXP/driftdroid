@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mod_product.h"
+
 #include <string_view>
 
 namespace RuntimeProduct {
@@ -31,8 +33,18 @@ struct Descriptor {
 const Descriptor& Active() noexcept;
 void SetActive(Kind kind) noexcept;
 
-inline bool IsRetroRewind() noexcept {
+// Mod code of either sort is running: Retro Rewind, or another Pulsar mod in its place.
+inline bool HasModCode() noexcept {
     return Active().kind == Kind::RetroRewind;
+}
+
+// The mod running in Retro Rewind's place, or null.
+inline const ModProduct::Mod* ActiveMod() noexcept {
+    return HasModCode() ? ModProduct::Built() : nullptr;
+}
+
+inline bool IsRetroRewind() noexcept {
+    return HasModCode() && ModProduct::Built() == nullptr;
 }
 
 } // namespace RuntimeProduct

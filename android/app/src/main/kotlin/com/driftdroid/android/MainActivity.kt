@@ -155,6 +155,10 @@ class MainActivity : SDLActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         resolvedProduct = intent.getStringExtra(EXTRA_PRODUCT) ?: PRODUCT_BASE
+        // A mod deleted since (reopened from Recents, say): the original game is always there.
+        if (ModGames.isModProduct(resolvedProduct) && ModGames.forProduct(this, resolvedProduct) == null) {
+            resolvedProduct = PRODUCT_BASE
+        }
 
         // A different product may already be running in this process from an earlier launch (e.g.
         // the user backgrounded the game, returned to ModePickerActivity, and picked the OTHER
@@ -224,6 +228,11 @@ class MainActivity : SDLActivity() {
         if (resolvedProduct == PRODUCT_RETRO_REWIND) {
             nativeSetRetroRewindRoot(File(filesDir, RETRO_REWIND_STAGING_SUBDIR).absolutePath)
         }
+        // Another mod's library is Retro Rewind's with its own code in it: its files go where the
+        // game looks for Retro Rewind's.
+        ModGames.forProduct(this, resolvedProduct)?.let {
+            nativeSetRetroRewindRoot(ModGames.packRoot(this, it).absolutePath)
+        }
         for (root in overlayRoots) {
             nativeAddOverlayRoot(root)
         }
@@ -243,7 +252,7 @@ class MainActivity : SDLActivity() {
         // library's RuntimeProduct provider (combined_product.cpp) does anything with this, and
         // it must run before super.onCreate() starts SDL's thread towards main(), which is when
         // TranslatedFunctionRegistry::Finalize() locks in which generated dispatch table is active.
-        nativeSetActiveProduct(resolvedProduct == PRODUCT_RETRO_REWIND)
+        nativeSetActiveProduct(resolvedProduct != PRODUCT_BASE)
 
         super.onCreate(savedInstanceState)
 
@@ -283,6 +292,9 @@ class MainActivity : SDLActivity() {
     /** The game code: from the imported game pack (GamePack.kt). Only a development build, which
      * carries no toolkit id and has the libraries inside the APK, falls back to those. */
     private fun gameLibraryFile(product: String): java.io.File? {
+        if (ModGames.isModProduct(product)) {
+            return ModGames.forProduct(this, product)?.let { ModGames.library(this, it) }
+        }
         val name = if (product == PRODUCT_BASE) "libWiiCompiled.so" else "libGameCombined.so"
         val file = GamePack.library(this, name)
         return if (GamePack.state(this) == GamePack.State.Ready) file else null

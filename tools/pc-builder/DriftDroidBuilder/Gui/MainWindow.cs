@@ -35,7 +35,9 @@ public sealed class MainWindow : Window
     private bool _checkingDisc;
     private bool _android = true;
     private bool _switch;
+    private bool _baseGame = true;
     private bool _retroRewind = true;
+    private readonly Dictionary<Mod, string> _mods = new();  // chosen mods and the player's download
     private bool _switchReady;
     private string? _installProblem;
     private bool _onHome;
@@ -133,7 +135,7 @@ public sealed class MainWindow : Window
             _android = !_android;
             ShowHome();
         };
-        var nswitch = TargetTile(Icons.Switch(54), "Nintendo Switch", "DriftDroid.nro and RetroRewind.nro",
+        var nswitch = TargetTile(Icons.Switch(54), "Nintendo Switch", "The .nro files for your SD card",
             _switchReady ? null : "Needs devkitPro first (free). Click to see how.", _switch);
         nswitch.Place(_page, left + half + 20, 372, half, 118);
         nswitch.Click += () =>
@@ -147,13 +149,40 @@ public sealed class MainWindow : Window
             ShowHome();
         };
 
-        var retro = RetroRewindTile();
-        retro.Place(_page, left, 504, width, 58);
-        retro.Click += () =>
+        // The games to make. A mod needs its own download, which ticking it asks for.
+        var games = new List<(string Name, bool Chosen, Action Toggle)>
         {
-            _retroRewind = !_retroRewind;
-            ShowHome();
+            ("Mario Kart Wii", _baseGame, () =>
+            {
+                _baseGame = !_baseGame;
+                _retroRewind = _baseGame;
+            }),
+            ("Retro Rewind", _retroRewind, () =>
+            {
+                _retroRewind = !_retroRewind;
+                _baseGame |= _retroRewind;  // the two are made together
+            }),
         };
+        games.AddRange(Mod.All.Select(mod => (mod.Name, _mods.ContainsKey(mod), (Action)(() =>
+        {
+            if (!_mods.Remove(mod))
+            {
+                AskForMod(mod);
+            }
+        }))));
+        const double gap = 14;
+        var gameWidth = (width - gap * (games.Count - 1)) / games.Count;
+        for (var i = 0; i < games.Count; i++)
+        {
+            var (name, chosen, toggle) = games[i];
+            var tile = GameTile(name, chosen);
+            tile.Place(_page, left + i * (gameWidth + gap), 504, gameWidth, 58);
+            tile.Click += () =>
+            {
+                toggle();
+                ShowHome();
+            };
+        }
 
         // What is still missing, or what to expect.
         var needed = Builder.NeededGb(_android, _switch);
@@ -164,6 +193,7 @@ public sealed class MainWindow : Window
                               : _checkingDisc ? "Checking the disc..."
                               : _discCheck is { Ok: false } ? "This disc can't be used: choose another one."
                               : !_android && !_switch ? "Choose Android, Switch or both."
+                              : !_baseGame && _mods.Count == 0 ? "Choose at least one game."
                               : !spaceOk ? $"Not enough disk space: it needs about {needed} GB and this drive has {free} GB free."
                               : null);
         var info = new StackPanel { Spacing = 4 };
@@ -175,7 +205,9 @@ public sealed class MainWindow : Window
         }
         if (spaceOk)
         {
-            info.Children.Add(Ui.Label($"Takes 30 minutes to 2 hours. Uses about {needed} GB of disk space ({free} GB free).", 17,
+            info.Children.Add(Ui.Label($"Takes 30 minutes to 2 hours" +
+                (_mods.Count > 0 && _baseGame || _mods.Count > 1 ? ", and as long again for each mod" : "") +
+                $". Uses about {needed} GB of disk space ({free} GB free).", 17,
                 Palette.Muted, FontWeight.Normal, 610));
         }
         info.Place(_page, left, 580);
@@ -287,22 +319,22 @@ public sealed class MainWindow : Window
         return new Tile(Tone.Normal, grid, 22) { Selected = chosen, IsEnabled = _installProblem == null };
     }
 
-    /// <summary>The Retro Rewind tick: a check box, the channel banner, and what leaving it out means.</summary>
-    private Tile RetroRewindTile()
+    /// <summary>One game to make: a check box and its name.</summary>
+    private Tile GameTile(string name, bool chosen)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Margin = new Thickness(18, 0),
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 11, Margin = new Thickness(14, 0),
             VerticalAlignment = VerticalAlignment.Center };
         var box = new Border
         {
-            Width = 30,
-            Height = 30,
+            Width = 28,
+            Height = 28,
             CornerRadius = new CornerRadius(7),
             BorderThickness = new Thickness(2),
-            BorderBrush = _retroRewind ? Palette.AccentHi : Palette.Border,
-            Background = _retroRewind ? Palette.Accent : Palette.Solid(0x22, 0x22, 0x22),
+            BorderBrush = chosen ? Palette.AccentHi : Palette.Border,
+            Background = chosen ? Palette.Accent : Palette.Solid(0x22, 0x22, 0x22),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        if (_retroRewind)
+        if (chosen)
         {
             box.Child = new Avalonia.Controls.Shapes.Path
             {
@@ -314,29 +346,68 @@ public sealed class MainWindow : Window
             };
         }
         row.Children.Add(box);
-        var banner = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            ClipToBounds = true,
-            Width = 166,
-            Height = 38,
-            Child = new Image { Source = Ui.Art("channel_retro_rewind.jpg"), Stretch = Stretch.UniformToFill },
-            Opacity = _retroRewind ? 1 : 0.45,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        row.Children.Add(banner);
-        var label = Ui.Label("Include Retro Rewind", 23, Palette.Text, FontWeight.SemiBold);
+        var label = Ui.Label(name, 16, chosen ? Palette.Text : Palette.Muted, FontWeight.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(label);
-        var note = Ui.Label(_retroRewind
-                ? "The custom-track mod, a second game in DriftDroid. Untick for a quicker build."
-                : "Left out: quicker build, but no Retro Rewind until you build again with it.",
-            17, _retroRewind ? Palette.Muted : Palette.Warn);
-        note.VerticalAlignment = VerticalAlignment.Center;
-        note.TextWrapping = TextWrapping.Wrap;
-        note.Width = 400;
-        row.Children.Add(note);
         return new Tile(Tone.Normal, row, 16) { IsEnabled = _installProblem == null };
+    }
+
+    private void AskForMod(Mod mod, string? problem = null)
+    {
+        ShowDialog(mod.Name,
+            string.Format(I18n.T("DriftDroid can't hand out this mod's files. Download {0} {1} from the mod's own page (the " +
+                                 "Riivolution version), then choose it here. Keep the download: your phone or Switch needs it too.\n\n" +
+                                 "In DriftDroid this mod is offline only."), mod.Name, mod.Release),
+            ("Choose the .zip", Tone.Primary, true, () => PickModAsync(mod, folder: false)),
+            ("It's unpacked", Tone.Normal, true, () => PickModAsync(mod, folder: true)),
+            ("Cancel", Tone.Grey, true, () => { }));
+        DialogNote(problem ?? "");
+    }
+
+    private async void PickModAsync(Mod mod, bool folder)
+    {
+        string? path;
+        if (folder)
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = mod.Name });
+            path = folders.FirstOrDefault()?.TryGetLocalPath();
+        }
+        else
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = mod.Name,
+                AllowMultiple = false,
+                FileTypeFilter = new[] { new FilePickerFileType(".zip") { Patterns = new[] { "*.zip", "*.ZIP" } }, FilePickerFileTypes.All },
+            });
+            path = files.FirstOrDefault()?.TryGetLocalPath();
+        }
+        if (path == null)
+        {
+            return;
+        }
+        var problem = await Task.Run(() =>
+        {
+            try
+            {
+                using var source = new ModSource(mod, path);
+                return null;
+            }
+            catch (BuildException e)
+            {
+                return e.Message;
+            }
+        });
+        if (problem != null)
+        {
+            AskForMod(mod, problem);
+            return;
+        }
+        _mods[mod] = path;
+        if (_onHome)
+        {
+            ShowHome();
+        }
     }
 
     private async void PickDiscAsync()
@@ -437,7 +508,8 @@ public sealed class MainWindow : Window
         Log.ProgressChanged += OnProgress;
         ShowBuilding();
         KeepAwake(true);
-        var request = new BuildRequest(_disc, _android, _switch, _retroRewind, null);
+        var request = new BuildRequest(_disc, _android, _switch, _retroRewind, null,
+            Mod.All.Where(_mods.ContainsKey).Select(m => (m, _mods[m])).ToList(), _baseGame);
         try
         {
             var result = await Task.Run(() => Builder.RunAsync(request));
@@ -502,16 +574,23 @@ public sealed class MainWindow : Window
         {
             (Stage.Prepare, "Getting ready"),
             (Stage.Disc, "Reading your disc"),
-            (Stage.RetroRewind, "Getting Retro Rewind's game code"),
-            (Stage.Translate, "Translating the game code"),
         };
-        if (_android)
+        if (_baseGame)
         {
-            stages.Add((Stage.Android, "Building for Android"));
+            stages.Add((Stage.RetroRewind, "Getting Retro Rewind's game code"));
+            stages.Add((Stage.Translate, "Translating the game code"));
+            if (_android)
+            {
+                stages.Add((Stage.Android, "Building for Android"));
+            }
+            if (_switch)
+            {
+                stages.Add((Stage.Switch, "Building for Switch"));
+            }
         }
-        if (_switch)
+        if (_mods.Count > 0)
         {
-            stages.Add((Stage.Switch, "Building for Switch"));
+            stages.Add((Stage.Mods, "Building the mods"));
         }
         var y = 162.0;
         foreach (var (stage, label) in stages)
@@ -707,33 +786,51 @@ public sealed class MainWindow : Window
     private void ShowDone(BuildResult result)
     {
         _page.Children.Clear();
-        var retro = result.SwitchFiles.Any(f => Path.GetFileName(f) == "RetroRewind.nro") ||
-                    (result.AndroidPack != null && _retroRewind);
-        Header("All done!", retro
-                ? $"Finished in {Duration(_elapsed.Elapsed)}  ·  made for Retro Rewind {result.RetroRewind.Version}"
-                : $"Finished in {Duration(_elapsed.Elapsed)}  ·  without Retro Rewind",
+        var retro = _retroRewind ? result.RetroRewind : null;
+        Header("All done!", $"Finished in {Duration(_elapsed.Elapsed)}" +
+                (retro != null ? $"  ·  made for Retro Rewind {retro.Version}"
+                    : result.RetroRewind != null ? "  ·  without Retro Rewind" : ""),
             Palette.Good);
 
         var cards = new List<(Control Icon, string Title, string Steps, string Button, string Target)>();
-        if (result.AndroidPack is { } pack)
+        var packs = new List<string>();
+        if (result.AndroidPack != null)
+        {
+            packs.Add(result.AndroidPack);
+        }
+        packs.AddRange(result.ModPacks);
+        if (packs.Count > 0)
         {
             cards.Add((Icons.Phone(70), "Android phone",
-                string.Format(I18n.T("1.  Copy {0} to your phone (USB cable, cloud drive, whatever you like).\n"), Path.GetFileName(pack)) +
+                string.Format(I18n.T("1.  Copy {0} to your phone (USB cable, cloud drive, whatever you like).\n"),
+                    string.Join(", ", packs.Select(Path.GetFileName))) +
                 I18n.T("2.  Open DriftDroid on the phone and tap \"Import game pack\".\n") +
-                I18n.T("3.  Pick the file. That's it."),
-                "Show the file", pack));
+                I18n.T("3.  Pick the file. That's it.") +
+                (result.ModPacks.Count > 0
+                    ? "\n" + I18n.T("4.  Copy the mod's own download to the phone too: its card in DriftDroid asks for it.")
+                    : ""),
+                "Show the file", packs[0]));
         }
         if (result.SwitchFiles.Count > 0)
         {
-            var withRetro = result.SwitchFiles.Count > 1;
+            var names = result.SwitchFiles.Select(f => Path.GetFileName(f)).ToList();
+            var others = names.Where(n => n != "DriftDroid.nro").ToList();
+            var lines = new List<string> { I18n.T("Put the SD card in your computer (or use DBI's USB mode).") };
+            if (names.Contains("DriftDroid.nro"))
+            {
+                lines.Add(I18n.T("Copy DriftDroid.nro into the /switch/ folder."));
+            }
+            if (others.Count > 0)
+            {
+                lines.Add(string.Format(I18n.T("Copy {0} into /switch/WiiCompiled/."), string.Join(", ", others)));
+            }
+            if (others.Any(n => n != "RetroRewind.nro"))
+            {
+                lines.Add(I18n.T("Unpack each mod's own download onto the SD card, as for a Wii."));
+            }
+            lines.Add(I18n.T("Start DriftDroid from the Homebrew Menu."));
             cards.Add((Icons.Switch(50), "Nintendo Switch",
-                I18n.T("1.  Put the SD card in your computer (or use DBI's USB mode).\n") +
-                I18n.T("2.  Copy DriftDroid.nro into the /switch/ folder.\n") +
-                (withRetro
-                    ? I18n.T("3.  Copy RetroRewind.nro into /switch/WiiCompiled/ (it starts from DriftDroid's Retro Rewind button).\n") +
-                      I18n.T("4.  Start DriftDroid from the Homebrew Menu.")
-                    : I18n.T("3.  Start DriftDroid from the Homebrew Menu.")),
-                "Show the files", result.SwitchFiles[0]));
+                string.Join("\n", lines.Select((line, i) => $"{i + 1}.  {line}")), "Show the files", result.SwitchFiles[0]));
         }
         var cardWidth = cards.Count == 1 ? 760.0 : (W - 128 - 24) / 2;
         var x = cards.Count == 1 ? (W - cardWidth) / 2 : 64;
