@@ -1809,6 +1809,17 @@ int RunTranslateModCore(string[] argsTail, string? outputDirectoryOverride)
 
     var relocatedModuleImagePath = Path.Combine(outDir, "overlay_images", overlayBuild.ModuleImageFile);
     var relocatedModuleImage = File.ReadAllBytes(relocatedModuleImagePath);
+    var skippedModFunctions = profile?.SkippedModFunctions ?? [];
+    if (skippedModFunctions.Count != 0)
+    {
+        foreach (var address in skippedModFunctions)
+        {
+            OverlayFunctionBuilder.SkipModuleFunction(relocatedModuleImage, moduleGuestBase, address);
+            Console.WriteLine($"  skipped mod function: 0x{address:X8} (returns 0)");
+        }
+        // Translation, the runtime's copy of the module and later steps all read this image.
+        File.WriteAllBytes(relocatedModuleImagePath, relocatedModuleImage);
+    }
 
     continuationPlan = ContinuationPlanner.AddModuleTailJumpContinuations(
         continuationPlan,

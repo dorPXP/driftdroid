@@ -35,6 +35,28 @@ public sealed record OverlayBuildResult(
 
 public static class OverlayFunctionBuilder
 {
+    /// <summary>
+    /// Makes one of the mod's own functions return 0 at once. Refuses an address that does not start
+    /// with a stack frame, so a different Code.pul version stops the build instead of being corrupted.
+    /// </summary>
+    public static void SkipModuleFunction(byte[] moduleImage, uint moduleGuestBase, uint address)
+    {
+        if (address < moduleGuestBase || (address & 3u) != 0 ||
+            address - moduleGuestBase + 8 > (uint)moduleImage.Length)
+        {
+            throw new InvalidDataException($"skipped_mod_functions: 0x{address:X8} is not inside the mod's code.");
+        }
+
+        var code = moduleImage.AsSpan(checked((int)(address - moduleGuestBase)));
+        if ((BinaryPrimitives.ReadUInt32BigEndian(code) & 0xFFFF8000u) != 0x94218000u)
+        {
+            throw new InvalidDataException($"skipped_mod_functions: 0x{address:X8} is not the start of a function.");
+        }
+
+        BinaryPrimitives.WriteUInt32BigEndian(code, 0x38600000u);      // li r3, 0
+        BinaryPrimitives.WriteUInt32BigEndian(code[4..], 0x4E800020u); // blr
+    }
+
     public static OverlayBuildResult BuildAndWrite(
         KamekChunk chunk,
         BaseManifest baseManifest,

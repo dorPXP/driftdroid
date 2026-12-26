@@ -138,6 +138,12 @@ internal sealed class TranslationProjectConfig
                         text, $"profiles.{name}.runtime_patched_instructions[{index}]")!.Value)
                     .Distinct()
                     .Order()
+                    .ToArray(),
+                (profileDto.SkippedModFunctions ?? [])
+                    .Select((text, index) => ParseOptionalUInt32(
+                        text, $"profiles.{name}.skipped_mod_functions[{index}]")!.Value)
+                    .Distinct()
+                    .Order()
                     .ToArray());
         }
 
@@ -449,6 +455,7 @@ internal sealed class TranslationProjectConfig
         public string? RequiresDolSha256 { get; init; }
         public RiivolutionDto? Riivolution { get; init; }
         public List<string>? RuntimePatchedInstructions { get; init; }
+        public List<string>? SkippedModFunctions { get; init; }
     }
 
     private sealed class RiivolutionDto
@@ -505,7 +512,9 @@ internal sealed record ProjectProfile(
     string? RequiresDolSha256,
     ProjectRiivolution? Riivolution,
     /// <summary>Base-game instructions the mod rewrites while running (see PpcLifter.LiftRuntimePatched).</summary>
-    IReadOnlyList<uint> RuntimePatchedInstructions);
+    IReadOnlyList<uint> RuntimePatchedInstructions,
+    /// <summary>Functions of the mod itself that only return 0 (its online setup, for an offline build).</summary>
+    IReadOnlyList<uint> SkippedModFunctions);
 internal sealed record ProjectRiivolution(
     string Xml,
     IReadOnlyList<ProjectRiivolutionOption> Options);

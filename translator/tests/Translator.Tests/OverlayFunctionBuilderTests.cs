@@ -80,4 +80,20 @@ public class OverlayFunctionBuilderTests
             }
         }
     }
+
+    [Fact]
+    public void SkippedModFunctionReturnsZeroAndOtherAddressesAreRefused()
+    {
+        const uint moduleBase = 0x81800000u;
+        var image = new byte[0x20];
+        BinaryPrimitives.WriteUInt32BigEndian(image.AsSpan(0x10), 0x9421FF60u); // stwu r1,-0xa0(r1)
+        BinaryPrimitives.WriteUInt32BigEndian(image.AsSpan(0x14), 0x7C0802A6u); // mflr r0
+
+        OverlayFunctionBuilder.SkipModuleFunction(image, moduleBase, moduleBase + 0x10);
+
+        Assert.Equal(0x38600000u, BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(0x10)));
+        Assert.Equal(0x4E800020u, BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(0x14)));
+        Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.SkipModuleFunction(image, moduleBase, moduleBase + 0x18));
+        Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.SkipModuleFunction(image, moduleBase, moduleBase + 0x20));
+    }
 }
