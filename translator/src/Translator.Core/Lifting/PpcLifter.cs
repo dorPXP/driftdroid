@@ -16,13 +16,19 @@ public sealed partial class PpcLifter
         IReadOnlyList<PpcInstruction> instructions,
         bool allowUnsupported = false,
         uint? functionEntryPoint = null,
-        IReadOnlySet<uint>? knownFunctionEntryPoints = null)
+        IReadOnlySet<uint>? knownFunctionEntryPoints = null,
+        IReadOnlySet<uint>? runtimePatchedInstructions = null)
     {
         var validAddresses = new HashSet<uint>(instructions.Select(i => i.Address));
         var instructionsByAddress = instructions.ToDictionary(i => i.Address);
         var result = new List<LiftedInstruction>(instructions.Count);
         foreach (var ins in instructions)
         {
+            if (runtimePatchedInstructions is not null && runtimePatchedInstructions.Contains(ins.Address))
+            {
+                result.Add(new LiftedInstruction(ins, LiftRuntimePatched(ins)));
+                continue;
+            }
             var ir = LiftInstruction(
                 ins,
                 validAddresses,

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <sstream>
 #include <stdexcept>
 #include <filesystem>
@@ -200,6 +201,32 @@ std::optional<ExecutableRange> FindExecutableRange(uint32_t address, size_t leng
         }
     }
     return std::nullopt;
+}
+
+std::unordered_map<uint32_t, uint32_t>& RuntimePatchedInstructions() {
+    static std::unordered_map<uint32_t, uint32_t> instructions;
+    return instructions;
+}
+
+bool IsAllowedRuntimePatch(uint32_t address, size_t length, uint64_t value) {
+    std::lock_guard<std::mutex> lock(ModMutex());
+    const auto& instructions = RuntimePatchedInstructions();
+    const auto it = instructions.find(address);
+    if (it == instructions.end()) {
+        return false;
+    }
+    if (length == 1 && value == 0) {
+        // The page-fault path (guest_flat_memory.cpp) knows only the address.
+        return true;
+    }
+    if (length != 4) {
+        return false;
+    }
+    const uint32_t word = static_cast<uint32_t>(value);
+    if ((it->second >> 26) == 14u) {
+        return (word >> 16) == (it->second >> 16);
+    }
+    return word == 0x60000000u || (word & 0xFC000003u) == 0x48000001u;
 }
 
 bool IsKnownBaseRelLoaderWrite(const ExecutableRange& range) {
@@ -431,6 +458,11 @@ void RegisterExecutableRange(uint32_t start, uint32_t end, std::string name) {
     Memory::RefreshWritableFastPathsForExecutableRanges();
 }
 
+void RegisterRuntimePatchedInstruction(uint32_t address, uint32_t originalWord) {
+    std::lock_guard<std::mutex> lock(ModMutex());
+    RuntimePatchedInstructions()[address] = originalWord;
+}
+
 [[noreturn]] void ReportForbiddenExecutableWrite(uint32_t address, size_t length, uint64_t value,
                                                  const ExecutableRange& range);
 
@@ -444,7 +476,7 @@ bool HandleExecutableWrite(uint32_t address, size_t length, uint64_t value) {
         return false;
     }
 
-    if (IsKnownBaseRelLoaderWrite(*hit)) {
+    if (IsKnownBaseRelLoaderWrite(*hit) || IsAllowedRuntimePatch(address, length, value)) {
         return false;
     }
 

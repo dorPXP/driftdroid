@@ -70,7 +70,9 @@ public sealed record TranslationOptions(
     /// acyclic and every exit is a plain return. Emergency opt-out; the
     /// straight-line shape keeps working with this off.
     /// </summary>
-    bool LeafInliningAllowMultiBlockCallees = true)
+    bool LeafInliningAllowMultiBlockCallees = true,
+    /// <summary>Instructions the mod rewrites at run time; see <c>PpcLifter.LiftRuntimePatched</c>.</summary>
+    IReadOnlySet<uint>? RuntimePatchedInstructions = null)
 {
     public static TranslationOptions Default { get; } = new();
 }
@@ -285,7 +287,8 @@ public sealed class FunctionTranslator
             instructions,
             options.AllowUnsupportedInstructions,
             entryPoint,
-            options.KnownFunctionEntryPoints);
+            options.KnownFunctionEntryPoints,
+            options.RuntimePatchedInstructions);
         if (metrics is not null)
         {
             var unsupported = 0;

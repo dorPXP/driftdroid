@@ -25,6 +25,7 @@ using Translator.Core.Mods;
 using Translator.Core.Mods.Mkwii;
 using Translator.Core.Ir;
 using Translator.Core.IO;
+using Translator.Core.Lifting;
 using Translator.Core.Parsing.Kamek;
 using Translator.Core.Parsing.Dol;
 using Translator.Core.Parsing.Rel;
@@ -1764,12 +1765,21 @@ int RunTranslateModCore(string[] argsTail, string? outputDirectoryOverride)
         .ToList();
     var additionalModuleImage = retroWfcPayload?.RelocatedImage;
     uint? additionalModuleImageOffset = retroWfcPayload?.Summary.HelperModuleOffset;
+    var runtimePatched = profile?.RuntimePatchedInstructions ?? [];
+    var runtimePatchedFunctions = new BaseFunctionIndex(baseManifest.Functions);
     var overlayBuild = OverlayFunctionBuilder.BuildAndWrite(
         selected,
         baseManifest,
         patchPlan,
         baseManifestDirectory,
         outDir,
+        // A function whose code changes at run time needs its own mod version even when Code.pul
+        // itself never patches it.
+        additionalOverlayFunctionStarts: runtimePatched
+            .Select(address => runtimePatchedFunctions.FindContaining(address)?.Start
+                ?? throw new InvalidDataException(
+                    $"runtime_patched_instructions: 0x{address:X8} is not inside a known base function."))
+            .ToHashSet(),
         additionalModuleImage: additionalModuleImage,
         additionalModuleImageOffset: additionalModuleImageOffset,
         retroWfcStaticBytePatches: retroWfcOverlayStaticBytePatches,
@@ -1869,6 +1879,7 @@ int RunTranslateModCore(string[] argsTail, string? outputDirectoryOverride)
             selected.CodeSize,
             nonReturningModuleCallTargets,
             maxThreads,
+            runtimePatched.ToHashSet(),
             argsTail);
     }
 
@@ -1905,7 +1916,8 @@ int RunTranslateModCore(string[] argsTail, string? outputDirectoryOverride)
             "cpp",
             "mod_data_patches_blobs"),
         profile?.Riivolution?.Xml,
-        riivolutionOptions);
+        riivolutionOptions,
+        ReadRuntimePatchedWords(runtimePatched, overlayBuild, Path.Combine(outDir, "overlay_images")));
 
     if (emitCpp && cppFailureCount == 0)
     {
@@ -2198,6 +2210,23 @@ void WriteResolvedDispatchProfile(
     Console.WriteLine($"[translator] resolved dispatch profile: {resolved.Length:N0} winning address(es)");
 }
 
+// The declared instructions as the mod's static patches leave them, which is what the game starts with.
+static IReadOnlyList<(uint Address, uint Word)> ReadRuntimePatchedWords(
+    IReadOnlyList<uint> addresses, OverlayBuildResult overlayBuild, string imageDirectory) =>
+    addresses.Select(address =>
+    {
+        var overlay = overlayBuild.OverlayFunctions.First(o => address >= o.Start && address < o.End);
+        var image = File.ReadAllBytes(Path.Combine(imageDirectory, overlay.ImageFile));
+        var word = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(
+            image.AsSpan(checked((int)(address - overlay.Start)), 4));
+        if (!PpcLifter.IsSupportedRuntimePatchedWord(word))
+        {
+            throw new InvalidDataException(
+                $"runtime_patched_instructions: 0x{address:X8} (0x{word:X8}) is neither addi nor bl.");
+        }
+        return (address, word);
+    }).ToArray();
+
 int EmitModCpp(
     string outDir,
     BaseManifest baseManifest,
@@ -2210,6 +2239,7 @@ int EmitModCpp(
     uint moduleLinkedCodeSize,
     IReadOnlySet<uint> nonReturningCallTargets,
     int maxThreads,
+    IReadOnlySet<uint> runtimePatchedInstructions,
     // The translate-mod command line, so mod emission honours the same codegen
     // policy overrides (residency, boundary narrowing) as base emission instead
     // of quietly diverging from it.
@@ -2307,6 +2337,15 @@ int EmitModCpp(
         // ProcessBoundedWaves. Prewarm every parallel emission boundary as a
         // final deterministic guard; phase-prewarmed entries are cheap hits.
         ReportAbiPrewarm(inferredAbi.Prewarm(wave.Select(static work => work.Address)));
+        if (runtimePatchedInstructions.Count != 0)
+        {
+            wave = wave
+                .Select(work => work with
+                {
+                    Options = work.Options with { RuntimePatchedInstructions = runtimePatchedInstructions },
+                })
+                .ToArray();
+        }
         return ModTranslationWaveRunner.Translate(() => modTranslator, wave, parallelOptions);
     }
 
@@ -3912,6 +3951,7 @@ static IReadOnlySet<uint> BuildModPatchedAddresses(
     {
         patched.UnionWith(BaseTranslationModAwareness.PatchedAddresses(
             patchProfile.CodePul!, patchProfile.Region ?? string.Empty));
+        patched.UnionWith(patchProfile.RuntimePatchedInstructions);
     }
 
     return patched;

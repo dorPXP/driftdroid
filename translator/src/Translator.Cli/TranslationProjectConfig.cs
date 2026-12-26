@@ -132,7 +132,13 @@ internal sealed class TranslationProjectConfig
                     $"profiles.{name}.retro_wfc_legacy_bootstrap_hook"),
                 profileDto.RequiresGameId,
                 NormalizeHash(profileDto.RequiresDolSha256),
-                ResolveRiivolution(profileDto.Riivolution, name));
+                ResolveRiivolution(profileDto.Riivolution, name),
+                (profileDto.RuntimePatchedInstructions ?? [])
+                    .Select((text, index) => ParseOptionalUInt32(
+                        text, $"profiles.{name}.runtime_patched_instructions[{index}]")!.Value)
+                    .Distinct()
+                    .Order()
+                    .ToArray());
         }
 
         var config = new TranslationProjectConfig(
@@ -442,6 +448,7 @@ internal sealed class TranslationProjectConfig
         public string? RequiresGameId { get; init; }
         public string? RequiresDolSha256 { get; init; }
         public RiivolutionDto? Riivolution { get; init; }
+        public List<string>? RuntimePatchedInstructions { get; init; }
     }
 
     private sealed class RiivolutionDto
@@ -496,7 +503,9 @@ internal sealed record ProjectProfile(
     uint? RetroWfcLegacyBootstrapHook,
     string? RequiresGameId,
     string? RequiresDolSha256,
-    ProjectRiivolution? Riivolution);
+    ProjectRiivolution? Riivolution,
+    /// <summary>Base-game instructions the mod rewrites while running (see PpcLifter.LiftRuntimePatched).</summary>
+    IReadOnlyList<uint> RuntimePatchedInstructions);
 internal sealed record ProjectRiivolution(
     string Xml,
     IReadOnlyList<ProjectRiivolutionOption> Options);

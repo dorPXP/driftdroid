@@ -1,5 +1,6 @@
 using System.Text;
 using Translator.Core.IO;
+using Translator.Core.Lifting;
 using Translator.Core.Parsing.Kamek;
 using Translator.Core.Mods.Mkwii;
 
@@ -26,7 +27,8 @@ public static class ModDataPatchWriter
         uint? retroWfcInitializerSuccessReturnValue = null,
         string? publishedBlobDirectory = null,
         string? riivolutionXml = null,
-        IReadOnlyList<ModRiivolutionOption>? riivolutionOptions = null)
+        IReadOnlyList<ModRiivolutionOption>? riivolutionOptions = null,
+        IReadOnlyList<(uint Address, uint Word)>? runtimePatchedInstructions = null)
     {
         var blobAssemblyPath = Path.Combine(
             Path.GetDirectoryName(path) ?? ".",
@@ -159,6 +161,14 @@ public static class ModDataPatchWriter
             sb.AppendLine("}");
             sb.AppendLine();
         }
+        foreach (var (address, word) in runtimePatchedInstructions ?? [])
+        {
+            if (!PpcLifter.IsBranchLink(word)) continue;
+            // Where a switched-off (nop) call lands: see PpcLifter.LiftRuntimePatched.
+            sb.AppendLine($"void SwitchedOffCall_{address:X8}() {{}}");
+            sb.AppendLine($"REGISTER_NATIVE_FUNCTION(0x{address:X8}, SwitchedOffCall_{address:X8});");
+            sb.AppendLine();
+        }
         sb.AppendLine("void ApplyDataPatches() {");
         sb.AppendLine("    InitializeModuleImage();");
         sb.AppendLine("    ApplyExecutableBasePatches();");
@@ -172,6 +182,10 @@ public static class ModDataPatchWriter
                      .ThenBy(p => p.RecordIndex))
         {
             sb.AppendLine($"    Memory::Write32(0x{pointer.Address:X8}u, 0x{pointer.TargetAddress!.Value:X8}u); // Retro WFC {EscapeCxxStringLiteral(pointer.TargetActionId ?? string.Join(",", pointer.SemanticActionIds))}");
+        }
+        foreach (var (address, word) in runtimePatchedInstructions ?? [])
+        {
+            sb.AppendLine($"    RecompMod::RegisterRuntimePatchedInstruction(0x{address:X8}u, 0x{word:X8}u);");
         }
         sb.AppendLine("    RegisterExecutableRanges();");
         sb.AppendLine("}");

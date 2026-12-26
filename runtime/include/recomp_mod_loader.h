@@ -106,6 +106,10 @@ const std::vector<MemoryReservation>& MemoryReservations();
 uint32_t CurrentTranslatedExecutionAddress() noexcept;
 
 void RegisterExecutableRange(uint32_t start, uint32_t end, std::string name);
+// An instruction the active mod is known to rewrite while running. Its translated code reads the
+// word back from guest memory (PpcLifter.LiftRuntimePatched), so the write is allowed as long as it
+// keeps the shape that code understands: addi with another immediate, or bl switched to nop / bl.
+void RegisterRuntimePatchedInstruction(uint32_t address, uint32_t originalWord);
 bool HandleExecutableWrite(uint32_t address, size_t length, uint64_t value);
 void CheckExecutableWrite(uint32_t address, size_t length, uint64_t value);
 
