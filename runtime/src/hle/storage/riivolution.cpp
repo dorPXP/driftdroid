@@ -121,9 +121,39 @@ void RiivoAddRoot(std::vector<RuntimeRiivolution::Overlay>& overlays, fs::path r
 std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
     std::vector<RuntimeRiivolution::Overlay> overlays;
 
-    // Discovery order is precedence order: DVDInit applies the roots in
-    // reverse, so an explicitly configured root (command line first, then
-    // Config.toml) always outranks the mod manifest.
+    // The one canonical mod pack installation setup recorded (Retro Rewind, or the mod this build is
+    // for). Only a product with mod code applies it: overlaying the base product with the
+    // pack's menu archives made "base game" boot as a half-Retro-Rewind build.
+    const auto addPack = [&] {
+        const auto packRoot =
+            RuntimeProduct::HasModCode() ? RuntimeConfigFile::RetroRewindRoot() : std::string{};
+#if defined(__SWITCH__)
+        // Nothing writes retro_rewind_root on Switch: the pack is found where the player copied it.
+        // That is already a full "sdmc:/..." path - resolving it against the config folder, as below,
+        // would glue the two together and silently find nothing.
+        if (packRoot.empty() && RuntimeProduct::HasModCode()) {
+            if (const std::string found = SwitchFindRetroRewindRoot(); !found.empty()) {
+                RiivoAddRoot(overlays, fs::path(found), "mod pack on the SD card");
+            }
+        }
+#endif
+        if (!packRoot.empty()) {
+            RiivoAddRoot(overlays, RuntimeNandPath::ResolveConfiguredPath(packRoot),
+                         "installed mod pack");
+        }
+    };
+
+    // Discovery order is precedence order: DVDInit applies the roots in reverse, so the first wins.
+    //
+    // Item Fever and Mario Kart Wii Deluxe come first: their menus need the controls in their own
+    // archives, and a player's menu mod made for the original game has none of them (the game
+    // stopped with "LinkList.h Panic" when Item Fever's race settings opened). The player's mods
+    // still replace every file the pack leaves alone.
+    if (RuntimeProduct::ActiveMod() != nullptr) {
+        addPack();
+    }
+
+    // An explicitly configured root (command line first, then Config.toml) outranks the mod manifest.
     for (const auto& root : RuntimeConfigFile::OverlayRoots()) {
         // A relative overlay root resolves against the config file that named
         // it, never against whatever working directory the process happened
@@ -140,25 +170,7 @@ std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
     }
 #endif
 
-    // The one canonical Retro Rewind installation setup recorded. Only the
-    // Retro Rewind product applies it: overlaying the base product with the
-    // pack's menu archives made "base game" boot as a half-Retro-Rewind build.
-    const auto retroRewindRoot =
-        RuntimeProduct::HasModCode() ? RuntimeConfigFile::RetroRewindRoot() : std::string{};
-#if defined(__SWITCH__)
-    // Nothing writes retro_rewind_root on Switch: the pack is found where the player copied it.
-    // That is already a full "sdmc:/..." path - resolving it against the config folder, as below,
-    // would glue the two together and silently find nothing.
-    if (retroRewindRoot.empty() && RuntimeProduct::HasModCode()) {
-        if (const std::string found = SwitchFindRetroRewindRoot(); !found.empty()) {
-            RiivoAddRoot(overlays, fs::path(found), "mod pack on the SD card");
-        }
-    }
-#endif
-    if (!retroRewindRoot.empty()) {
-        RiivoAddRoot(overlays, RuntimeNandPath::ResolveConfiguredPath(retroRewindRoot),
-                     "installed mod pack");
-    }
+    addPack();  // Retro Rewind; a root that is already there is not added twice
 
     for (const auto& root : RecompMod::DvdOverlayRoots()) {
         RiivoAddRoot(overlays, fs::path(root), "recomp mod manifest");
