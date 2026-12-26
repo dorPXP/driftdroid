@@ -105,8 +105,11 @@ public static class Builder
     }
 
     /// <summary>Free space the build needs, in GB: translation about 1 GB, each platform 3-5 GB of
-    /// objects, the Android compiler 3 GB.</summary>
-    public static long NeededGb(bool android, bool nswitch) => (android ? 8L : 0) + (nswitch ? 6L : 0) + 2;
+    /// objects, the Android compiler 3 GB. With only mods, each platform's files are deleted before
+    /// the next is built, so just the bigger one counts.</summary>
+    public static long NeededGb(bool android, bool nswitch, bool baseGame = true) => 2 + (baseGame
+        ? (android ? 8L : 0) + (nswitch ? 6L : 0)
+        : android ? 8L : nswitch ? 6L : 0);
 
     public static long FreeGb() =>
         new DriveInfo(Path.GetPathRoot(Path.GetFullPath(BaseDir))!).AvailableFreeSpace / (1L << 30);
@@ -146,7 +149,7 @@ public static class Builder
         {
             using var check = new ModSource(mod, source);
         }
-        var needed = NeededGb(request.Android, request.Switch);
+        var needed = NeededGb(request.Android, request.Switch, request.BaseGame);
         var free = FreeGb();
         if (free < needed && !SkipSpaceCheck)
         {

@@ -185,7 +185,7 @@ public sealed class MainWindow : Window
         }
 
         // What is still missing, or what to expect.
-        var needed = Builder.NeededGb(_android, _switch);
+        var needed = Builder.NeededGb(_android, _switch, _baseGame);
         var free = Builder.FreeGb();
         var spaceOk = free >= needed || Builder.SkipSpaceCheck;
         string? blocker = _installProblem
