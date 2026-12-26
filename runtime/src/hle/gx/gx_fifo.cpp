@@ -367,9 +367,197 @@ void SubmitAttribute(GXAttr attr, float* comps, const VtxAttrFmt& fmt, const u32
 // one piece (aurora::gx::fifo::submit_draw_in_stream: opcode, count, payload - what GXBegin, the
 // attribute writers and GXEnd produce together).
 //
+// Attributes given as an index into a vertex array (a particle quad's texture coordinates, for
+// example) are collected the same way. The incremental parser replaces each index by the array
+// element it names, so the finished primitive does that for all of its vertices at once: the
+// element's bytes are already in stream format. Layouts where the element's bytes and what the
+// parser writes can differ, and arrays that are missing or outside guest memory, still go through
+// the parser.
+//
 // MKW_GX_PRIMITIVE_CHECK=1 (desktop test runs) keeps the incremental path and compares the bytes
 // it left in aurora's stream with the bytes collected here, primitive by primitive.
 namespace {
+// How one vertex of the current layout is written by the game and what the draw packet needs.
+struct ImmediateLayout {
+    struct Run {
+        uint8_t attr = 0;        // array the index selects from; unused for direct data
+        uint8_t indexBytes = 0;  // 0: `bytes` bytes copied from the game's stream
+        uint8_t arrayBytes = 0;  // bytes taken from the array element
+        uint8_t padBytes = 0;    // 0xFF bytes after them (the unused byte of GX_RGBX8)
+        uint32_t bytes = 0;
+    };
+    bool known = false;
+    bool collectable = false;
+    uint32_t generation = 0;   // HleGxState::vtxStateGeneration this was worked out for
+    uint32_t streamBytes = 0;  // per vertex, as the game writes it
+    uint32_t packetBytes = 0;  // per vertex, in the draw packet
+    uint32_t indexedRuns = 0;
+    uint32_t runCount = 0;
+    std::array<Run, 26> runs{};
+};
+std::array<ImmediateLayout, GX_MAX_VTXFMT> s_immediateLayouts{};
+
+// Bytes of one array element when copying them gives exactly what SubmitIndexedAttribute writes;
+// false when it would not (or when that has not been established).
+bool IndexedElementIsCopyable(GXAttr attr, const VtxAttrFmt& fmt, ImmediateLayout::Run& run) {
+    if (attr == GX_VA_CLR0 || attr == GX_VA_CLR1) {
+        switch (fmt.type) {
+        case GX_RGB565:
+        case GX_RGB8:
+            run.arrayBytes = static_cast<uint8_t>(ColorByteSize(fmt.type, fmt.cnt));
+            return true;
+        case GX_RGBX8:
+            run.arrayBytes = 3;
+            run.padBytes = 1;
+            return true;
+        case GX_RGBA4:
+        case GX_RGBA6:
+        case GX_RGBA8:
+            // A color without alpha is written with full alpha, whatever the array holds.
+            if (fmt.cnt != GX_CLR_RGBA) {
+                return false;
+            }
+            run.arrayBytes = static_cast<uint8_t>(ColorByteSize(fmt.type, fmt.cnt));
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (attr != GX_VA_POS && (attr < GX_VA_TEX0 || attr > GX_VA_TEX7)) {
+        return false;
+    }
+    switch (fmt.type) {
+    case GX_U8:
+    case GX_S8:
+    case GX_U16:
+    case GX_S16:
+    case GX_F32:
+        break;
+    default:
+        return false;
+    }
+    run.arrayBytes = static_cast<uint8_t>(AttrCompCount(attr, fmt, 0u) *
+                                          static_cast<uint32_t>(GetCompSizeBytes(fmt.type)));
+    return run.arrayBytes != 0;
+}
+
+void BuildImmediateLayout(GXVtxFmt fmt, ImmediateLayout& layout) {
+    layout = {};
+    layout.known = true;
+    layout.generation = g_hleGxState.vtxStateGeneration;
+    bool rewrittenDirectColor = false;
+    for (int index = 0; index < 26; ++index) {
+        const GXAttrType type = g_hleGxState.vtxDesc[index];
+        if (type == GX_NONE) {
+            continue;
+        }
+        const GXAttr attr = static_cast<GXAttr>(index);
+        const VtxAttrFmt& attrFmt = g_hleGxState.vtxAttrFmt[fmt][index];
+        if (type == GX_DIRECT) {
+            const uint32_t bytes = GetDirectAttrByteSizeForFifo(attr, attrFmt);
+            if (bytes == 0) {
+                return;
+            }
+            // Colors the parser does not write back exactly as they came: the unused byte of
+            // GX_RGBX8, and the alpha of a color declared without one.
+            if (attr == GX_VA_CLR0 || attr == GX_VA_CLR1) {
+                rewrittenDirectColor |= attrFmt.type != GX_RGB565 && attrFmt.type != GX_RGB8 &&
+                                        (attrFmt.type == GX_RGBX8 || attrFmt.cnt != GX_CLR_RGBA);
+            }
+            layout.streamBytes += bytes;
+            layout.packetBytes += bytes;
+            if (layout.runCount != 0 && layout.runs[layout.runCount - 1].indexBytes == 0) {
+                layout.runs[layout.runCount - 1].bytes += bytes;
+            } else {
+                layout.runs[layout.runCount++].bytes = bytes;
+            }
+            continue;
+        }
+        ImmediateLayout::Run run;
+        if ((type != GX_INDEX8 && type != GX_INDEX16) || !IndexedElementIsCopyable(attr, attrFmt, run)) {
+            return;
+        }
+        run.attr = static_cast<uint8_t>(index);
+        run.indexBytes = type == GX_INDEX8 ? 1 : 2;
+        layout.runs[layout.runCount++] = run;
+        ++layout.indexedRuns;
+        layout.streamBytes += run.indexBytes;
+        layout.packetBytes += static_cast<uint32_t>(run.arrayBytes) + run.padBytes;
+    }
+    // ApplyAuroraVtxStateForRawBegin leaves aurora with another normal format than the game's, and
+    // the parser converts to it. With indexed attributes in play, leave normals to the parser.
+    if (layout.indexedRuns != 0 && (g_hleGxState.vtxDesc[GX_VA_NRM] != GX_NONE || rewrittenDirectColor)) {
+        return;
+    }
+    layout.collectable = layout.streamBytes != 0;
+}
+
+const ImmediateLayout& CurrentImmediateLayout(GXVtxFmt fmt) {
+    ImmediateLayout& layout = s_immediateLayouts[fmt];
+    if (!layout.known || layout.generation != g_hleGxState.vtxStateGeneration) {
+        BuildImmediateLayout(fmt, layout);
+    }
+    return layout;
+}
+
+// The draw packet's payload for a primitive with indexed attributes. False when an array cannot be
+// read as one block; nothing has been drawn or changed then.
+bool ExpandIndexedPrimitive(const ImmediateLayout& layout, const uint8_t* stream, uint32_t vertexCount,
+                            std::vector<uint8_t>& packet) {
+    std::array<const uint8_t*, 26> elements{};
+    std::array<uint32_t, 26> strides{};
+    uint32_t streamOffset = 0;
+    for (uint32_t r = 0; r < layout.runCount; ++r) {
+        const ImmediateLayout::Run& run = layout.runs[r];
+        if (run.indexBytes == 0) {
+            streamOffset += run.bytes;
+            continue;
+        }
+        const auto& arr = g_hleGxState.vtxArray[run.attr];
+        if (arr.base == 0 || arr.stride == 0 || arr.stride > 0xFFFFu) {
+            return false;
+        }
+        uint32_t maxIndex = 0;
+        const uint8_t* at = stream + streamOffset;
+        for (uint32_t v = 0; v < vertexCount; ++v, at += layout.streamBytes) {
+            maxIndex = std::max<uint32_t>(maxIndex, run.indexBytes == 1 ? at[0] : ReadBE16(at));
+        }
+        const uint64_t span = static_cast<uint64_t>(maxIndex) * arr.stride + run.arrayBytes;
+        if (span > 0x04000000u || !Memory::Contains(arr.base, static_cast<uint32_t>(span))) {
+            return false;
+        }
+        elements[r] = static_cast<const uint8_t*>(GuestToHostPtr(arr.base, static_cast<uint32_t>(span)));
+        if (elements[r] == nullptr) {
+            return false;
+        }
+        strides[r] = arr.stride;
+        streamOffset += run.indexBytes;
+    }
+
+    packet.resize(static_cast<size_t>(vertexCount) * layout.packetBytes);
+    uint8_t* out = packet.data();
+    const uint8_t* in = stream;
+    for (uint32_t v = 0; v < vertexCount; ++v) {
+        for (uint32_t r = 0; r < layout.runCount; ++r) {
+            const ImmediateLayout::Run& run = layout.runs[r];
+            if (run.indexBytes == 0) {
+                std::memcpy(out, in, run.bytes);
+                out += run.bytes;
+                in += run.bytes;
+                continue;
+            }
+            const uint32_t index = run.indexBytes == 1 ? in[0] : ReadBE16(in);
+            in += run.indexBytes;
+            std::memcpy(out, elements[r] + static_cast<size_t>(index) * strides[r], run.arrayBytes);
+            out += run.arrayBytes;
+            for (uint32_t i = 0; i < run.padBytes; ++i) {
+                *out++ = 0xFF;
+            }
+        }
+    }
+    return true;
+}
+
 struct ImmediatePrimitive {
     bool collecting = false;  // bytes go to `bytes`, nothing reaches the incremental parser
     bool checking = false;    // incremental parser runs; `bytes` is kept for comparison
@@ -378,7 +566,11 @@ struct ImmediatePrimitive {
     uint16_t vertexCount = 0;
     uint32_t expectedBytes = 0;
     uint32_t auroraSizeAtBegin = 0;
-    std::vector<uint8_t> bytes;
+    uint32_t size = 0;           // bytes collected so far
+    std::vector<uint8_t> bytes;  // sized once for the largest primitive seen, plus room to
+                                 // store four bytes at any position
+    ImmediateLayout layout;      // of a primitive with indexed attributes
+    std::vector<uint8_t> packet;
 };
 ImmediatePrimitive s_immediate;
 constexpr uint32_t kImmediatePrimitiveMaxBytes = 256u * 1024u;
@@ -399,10 +591,25 @@ bool ImmediatePrimitiveCheckEnabled() {
 void FinishImmediatePrimitive() {
     ImmediatePrimitive& p = s_immediate;
     p.collecting = false;
+    const uint8_t* payload = p.bytes.data();
+    uint32_t payloadBytes = p.expectedBytes;
+    if (p.layout.indexedRuns != 0) {
+        if (!ExpandIndexedPrimitive(p.layout, p.bytes.data(), p.vertexCount, p.packet)) {
+            // GX__Begin left the incremental parser ready for this primitive: give it the bytes.
+            // Copied out first, since drawing can lead back here.
+            const std::vector<uint8_t> replay(p.bytes.begin(), p.bytes.begin() + p.expectedBytes);
+            for (const uint8_t byte : replay) {
+                HleFifoWrite(byte, 1);
+            }
+            return;
+        }
+        payload = p.packet.data();
+        payloadBytes = static_cast<uint32_t>(p.packet.size());
+    }
     EnsureAuroraFrameActive();
     ApplyAuroraVtxStateForRawBegin(p.fmt);
     EnsureDefaultGxAlphaCompare();
-    aurora::gx::fifo::submit_draw_in_stream(p.prim, p.fmt, p.bytes.data(), p.vertexCount, p.expectedBytes);
+    aurora::gx::fifo::submit_draw_in_stream(p.prim, p.fmt, payload, p.vertexCount, payloadBytes);
     GXMarkFrameWork();
     // Exactly the state the incremental parser leaves after the last vertex.
     g_hleGxState.vertsRemaining = 0;
@@ -414,9 +621,14 @@ void FinishImmediatePrimitive() {
 }
 
 inline void AppendImmediateBytes(u32 val, uint32_t count) {
-    uint8_t be[4] = {static_cast<uint8_t>(val >> 24), static_cast<uint8_t>(val >> 16),
-                     static_cast<uint8_t>(val >> 8), static_cast<uint8_t>(val)};
-    s_immediate.bytes.insert(s_immediate.bytes.end(), be + (4u - count), be + 4u);
+    // The value's low `count` bytes, most significant first; the bytes stored after them are
+    // overwritten by the next write.
+    ImmediatePrimitive& p = s_immediate;
+    if (count == 0) {
+        return;
+    }
+    BigEndian::Write32(p.bytes.data() + p.size, val << (8u * (4u - count)));
+    p.size += count;
 }
 
 // Called by the incremental parser in check mode, just before it ends the primitive.
@@ -427,15 +639,22 @@ void CheckImmediatePrimitive() {
     }
     p.checking = false;
     const uint32_t now = aurora::gx::fifo::get_buffer_size();
-    const bool comparable = p.bytes.size() == p.expectedBytes && now >= p.auroraSizeAtBegin &&
-                            now - p.auroraSizeAtBegin == p.expectedBytes;
+    const uint8_t* payload = p.bytes.data();
+    uint32_t payloadBytes = p.expectedBytes;
+    bool comparable = p.size == p.expectedBytes;
+    if (comparable && p.layout.indexedRuns != 0) {
+        comparable = ExpandIndexedPrimitive(p.layout, p.bytes.data(), p.vertexCount, p.packet);
+        payload = p.packet.data();
+        payloadBytes = static_cast<uint32_t>(p.packet.size());
+    }
+    comparable = comparable && now >= p.auroraSizeAtBegin && now - p.auroraSizeAtBegin == payloadBytes;
     if (!comparable) {
         if (++s_immediateCheckUncheckable <= 10) {
-            std::fprintf(stderr, "[gx-primitive-check] not comparable: prim=%d fmt=%d verts=%u expected=%u collected=%zu aurora=%d\n",
-                         static_cast<int>(p.prim), static_cast<int>(p.fmt), p.vertexCount, p.expectedBytes, p.bytes.size(),
+            std::fprintf(stderr, "[gx-primitive-check] not comparable: prim=%d fmt=%d verts=%u expected=%u collected=%u aurora=%d\n",
+                         static_cast<int>(p.prim), static_cast<int>(p.fmt), p.vertexCount, p.expectedBytes, p.size,
                          static_cast<int>(now) - static_cast<int>(p.auroraSizeAtBegin));
         }
-    } else if (std::memcmp(aurora::gx::fifo::get_buffer_data() + p.auroraSizeAtBegin, p.bytes.data(), p.expectedBytes) == 0) {
+    } else if (std::memcmp(aurora::gx::fifo::get_buffer_data() + p.auroraSizeAtBegin, payload, payloadBytes) == 0) {
         ++s_immediateCheckSame;
     } else if (++s_immediateCheckDifferent <= 10) {
         std::fprintf(stderr, "[gx-primitive-check] DIFFERENT bytes: prim=%d fmt=%d verts=%u bytes=%u\n",
@@ -456,19 +675,30 @@ void GxFifoBeginImmediatePrimitive(GXPrimitive prim, GXVtxFmt fmt, uint32_t vert
     ImmediatePrimitive& p = s_immediate;
     p.collecting = false;
     p.checking = false;
-    uint32_t vertexBytes = 0;
-    if (vertexCount == 0 || vertexCount > 0xFFFFu || !TryGetRawDirectFifoVertexSize(fmt, vertexBytes)) {
+    if (vertexCount == 0 || vertexCount > 0xFFFFu || fmt >= GX_MAX_VTXFMT) {
         return;
     }
-    const uint32_t total = vertexCount * vertexBytes;
-    if (total > kImmediatePrimitiveMaxBytes) {
+    const ImmediateLayout& layout = CurrentImmediateLayout(fmt);
+    if (!layout.collectable) {
         return;
+    }
+    const uint32_t total = vertexCount * layout.streamBytes;
+    if (total > kImmediatePrimitiveMaxBytes || vertexCount * layout.packetBytes > kImmediatePrimitiveMaxBytes) {
+        return;
+    }
+    if (layout.indexedRuns != 0) {
+        p.layout = layout;
+    } else {
+        p.layout.indexedRuns = 0;
     }
     p.prim = prim;
     p.fmt = fmt;
     p.vertexCount = static_cast<uint16_t>(vertexCount);
     p.expectedBytes = total;
-    p.bytes.clear();
+    p.size = 0;
+    if (p.bytes.size() < total + 4u) {
+        p.bytes.resize(total + 4u);
+    }
     if (ImmediatePrimitiveCheckEnabled()) {
         p.checking = true;
     } else {
@@ -493,7 +723,7 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
 
     if (s_immediate.collecting) {
         const uint32_t count = (sizeBytes == 0 || sizeBytes > 4) ? 4u : sizeBytes;
-        const uint32_t room = s_immediate.expectedBytes - static_cast<uint32_t>(s_immediate.bytes.size());
+        const uint32_t room = s_immediate.expectedBytes - s_immediate.size;
         if (count <= room) [[likely]] {
             AppendImmediateBytes(val, count);
             if (count == room) {
@@ -511,10 +741,10 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
     }
     if (s_immediate.checking) {
         const uint32_t count = (sizeBytes == 0 || sizeBytes > 4) ? 4u : sizeBytes;
-        if (s_immediate.bytes.size() + count <= s_immediate.expectedBytes) {
+        if (s_immediate.size + count <= s_immediate.expectedBytes) {
             AppendImmediateBytes(val, count);
         } else {
-            s_immediate.bytes.resize(s_immediate.expectedBytes + 1u);  // marks it not comparable
+            s_immediate.size = s_immediate.expectedBytes + 1u;  // marks it not comparable
         }
     }
 
