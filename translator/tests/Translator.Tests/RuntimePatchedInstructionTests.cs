@@ -22,12 +22,14 @@ public sealed class RuntimePatchedInstructionTests
     }
 
     [Theory]
-    [InlineData(0x4BDAF839u, 0x805573CCu)] // as shipped
-    [InlineData(0x60000000u, CallAddress)] // switched off: lands on the generated do-nothing function
-    [InlineData(0x48000101u, CallAddress + 0x100)]
-    public void CallFollowsItsCurrentWord(uint current, uint expectedTarget)
+    [InlineData(0x4BDAF839u, 0x4BDAF839u, 0x805573CCu)]
+    [InlineData(0x4BDAF839u, 0x60000000u, CallAddress)] // switched off: the generated do-nothing function
+    [InlineData(0x60000000u, 0x60000000u, CallAddress)] // Item Fever ships it switched off
+    [InlineData(0x60000000u, 0x4BDAF839u, 0x805573CCu)] // and switches it on
+    [InlineData(0x4BDAF839u, 0x48000101u, CallAddress + 0x100)]
+    public void CallFollowsItsCurrentWord(uint shipped, uint current, uint expectedTarget)
     {
-        var registers = Run(CallAddress, 0x4BDAF839, current, out var target);
+        var registers = Run(CallAddress, shipped, current, out var target);
         Assert.Equal(expectedTarget, target);
         Assert.Equal(CallAddress + 4, registers["lr"]);
     }

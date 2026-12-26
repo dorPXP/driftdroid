@@ -163,7 +163,7 @@ public static class ModDataPatchWriter
         }
         foreach (var (address, word) in runtimePatchedInstructions ?? [])
         {
-            if (!PpcLifter.IsBranchLink(word)) continue;
+            if (!PpcLifter.IsSwitchableCall(word)) continue;
             // Where a switched-off (nop) call lands: see PpcLifter.LiftRuntimePatched.
             sb.AppendLine($"void SwitchedOffCall_{address:X8}() {{}}");
             sb.AppendLine($"REGISTER_NATIVE_FUNCTION(0x{address:X8}, SwitchedOffCall_{address:X8});");
