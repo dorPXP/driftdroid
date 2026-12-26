@@ -63,6 +63,10 @@ void SwitchReleaseForHandoff() noexcept;
 #include <signal.h>
 #include <ucontext.h>
 #include <unistd.h>
+#if defined(__ANDROID__)
+#include <dlfcn.h>
+#include <sys/uio.h>
+#endif
 #endif
 
 #include "abi_bridge.h"
@@ -2174,6 +2178,64 @@ bool ExtractEsr(const mcontext_t& mc, uint64_t& esrOut) {
 }
 #endif
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+// Where the native code was when it crashed: registers and call chain, as library + offset, so
+// `llvm-addr2line -e <unstripped library> <offset>` names the line. Android's own tombstone is not
+// written once our handler took over. The chain is walked through the frame pointers; every read
+// goes through the kernel, which reports a bad address instead of faulting a second time.
+bool ReadOwnMemory(uintptr_t address, void* out, size_t size) {
+    iovec local{out, size};
+    iovec remote{reinterpret_cast<void*>(address), size};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+}
+
+void PrintNativeLocation(const char* label, uintptr_t address) {
+    Dl_info where{};
+    if (address != 0 && dladdr(reinterpret_cast<void*>(address), &where) != 0 && where.dli_fname != nullptr) {
+        const char* slash = std::strrchr(where.dli_fname, '/');
+        std::fprintf(stderr, "[runtime]   %s 0x%zx %s+0x%zx %s\n", label, static_cast<size_t>(address),
+                     slash != nullptr ? slash + 1 : where.dli_fname,
+                     static_cast<size_t>(address - reinterpret_cast<uintptr_t>(where.dli_fbase)),
+                     where.dli_sname != nullptr ? where.dli_sname : "");
+    } else {
+        std::fprintf(stderr, "[runtime]   %s 0x%zx\n", label, static_cast<size_t>(address));
+    }
+}
+
+void PrintNativeCrashLocation(const ucontext_t& uc) {
+    const auto& mc = uc.uc_mcontext;
+    std::fprintf(stderr, "[runtime] Native crash location (thread %d):\n", static_cast<int>(gettid()));
+    PrintNativeLocation("pc", mc.pc);
+    PrintNativeLocation("lr", mc.regs[30]);
+    for (int i = 0; i < 29; i += 4) {
+        std::fprintf(stderr, "[runtime]   x%-2d", i);
+        for (int j = i; j < i + 4 && j < 29; ++j) {
+            std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(mc.regs[j]));
+        }
+        std::fputc('\n', stderr);
+    }
+    uint32_t code[4] = {};
+    if (ReadOwnMemory(mc.pc - 8u, code, sizeof(code))) {
+        std::fprintf(stderr, "[runtime]   code %08x %08x >%08x %08x\n", code[0], code[1], code[2], code[3]);
+    }
+    uintptr_t frame = mc.regs[29];
+    for (int depth = 0; depth < 32; ++depth) {
+        uintptr_t link[2] = {};  // the caller's frame pointer, the return address
+        if (frame == 0 || (frame & 7u) != 0 || !ReadOwnMemory(frame, link, sizeof(link)) || link[1] == 0) {
+            break;
+        }
+        char label[8];
+        std::snprintf(label, sizeof(label), "#%02d", depth);
+        PrintNativeLocation(label, link[1]);
+        if (link[0] <= frame) {
+            break;
+        }
+        frame = link[0];
+    }
+    std::fflush(stderr);
+}
+#endif
+
 void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
     void* faultAddress = info != nullptr ? info->si_addr : nullptr;
     bool isWrite = false;
@@ -2248,6 +2310,11 @@ void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
         std::_Exit(EXIT_FAILURE);
     }
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+    if (ucontextVoid != nullptr) {
+        PrintNativeCrashLocation(*static_cast<const ucontext_t*>(ucontextVoid));
+    }
+#endif
     ReportUnhandledSignalFault(sig, faultAddress);
     std::ostringstream popupDetails;
     popupDetails << "A native signal (" << sig << ") occurred";

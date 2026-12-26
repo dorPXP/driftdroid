@@ -408,6 +408,12 @@ public static class Builder
             var stripped = Path.Combine(dir, "stripped-" + built);
             Proc.RunChecked($"Stripping {built}", strip, new[] { "--strip-unneeded", built, "-o", stripped }, dir);
             zip.CreateEntryFromFile(stripped, packed, CompressionLevel.Optimal);
+            // For development: the library with its symbols, to read a phone's crash report with.
+            if (Environment.GetEnvironmentVariable("DRIFTDROID_KEEP_SYMBOLS") is { Length: > 0 } symbols)
+            {
+                Directory.CreateDirectory(symbols);
+                File.Copy(Path.Combine(dir, built), Path.Combine(symbols, packed), overwrite: true);
+            }
         }
         await using var writer = new StreamWriter(zip.CreateEntry("driftdroid-pack.json").Open());
         await writer.WriteAsync(JsonSerializer.Serialize(manifest));
