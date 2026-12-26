@@ -140,7 +140,9 @@ public static class OverlayFunctionBuilder
 
             var patchRecords = new List<PatchApplicationRecord>();
             executablePatchGroups.TryGetValue(function.Start, out var group);
-            foreach (var classification in (group ?? new List<KamekPatchClassification>()).OrderBy(c => c.CommandAddress))
+            // Code.pul order, never address order: the loader applies the commands in sequence, and a
+            // mod may patch part of a word first and the whole word later (MKW Deluxe does).
+            foreach (var classification in group ?? [])
             {
                 var command = FindMatchingCommand(chunk, classification);
                 if (TryApplyPatch(

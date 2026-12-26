@@ -35,7 +35,10 @@ public class OverlayFunctionBuilderTests
                 [
                     new KamekCommand(0, 0, KamekCommandId.Write32, false, 0x4, [0xDEADBEEFu]),
                     new KamekCommand(4, 0, KamekCommandId.BranchLink, true, 0x80001004u, [0x100u]),
-                    new KamekCommand(8, 0, KamekCommandId.Write32, true, 0x80001008u, [0x60000000u])
+                    new KamekCommand(8, 0, KamekCommandId.Write32, true, 0x80001008u, [0x60000000u]),
+                    // Half a word first, then the whole word: the later command wins, as on a console.
+                    new KamekCommand(12, 0, KamekCommandId.Write16, true, 0x8000100Eu, [0x7530u]),
+                    new KamekCommand(16, 0, KamekCommandId.Write32, true, 0x8000100Cu, [0x7C601B78u])
                 ]);
 
             var manifest = new BaseManifest(
@@ -65,7 +68,8 @@ public class OverlayFunctionBuilderTests
                 KamekPpcEncoding.EncodeBranch(0x80001004u, moduleBase + 0x100u, link: true),
                 BinaryPrimitives.ReadUInt32BigEndian(overlayImage.AsSpan(4, 4)));
             Assert.Equal(0x60000000u, BinaryPrimitives.ReadUInt32BigEndian(overlayImage.AsSpan(8, 4)));
-            Assert.Equal(2, overlay.PatchCount);
+            Assert.Equal(0x7C601B78u, BinaryPrimitives.ReadUInt32BigEndian(overlayImage.AsSpan(12, 4)));
+            Assert.Equal(4, overlay.PatchCount);
             Assert.Empty(result.Diagnostics);
         }
         finally
