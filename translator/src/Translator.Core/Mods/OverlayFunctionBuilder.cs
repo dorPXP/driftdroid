@@ -33,8 +33,34 @@ public sealed record OverlayBuildResult(
     IReadOnlyList<OverlayFunctionImage> OverlayFunctions,
     IReadOnlyList<PatchApplicationRecord> Diagnostics);
 
+public sealed record ModCodeReplacement(uint Address, uint Original, uint Replacement);
+
 public static class OverlayFunctionBuilder
 {
+    /// <summary>
+    /// Swaps one instruction of the mod's own code. The original word must match, so another
+    /// version of the mod stops the build instead of being corrupted.
+    /// </summary>
+    public static void ReplaceModuleInstruction(byte[] moduleImage, uint moduleGuestBase, ModCodeReplacement replacement)
+    {
+        var address = replacement.Address;
+        if (address < moduleGuestBase || (address & 3u) != 0 ||
+            address - moduleGuestBase + 4 > (uint)moduleImage.Length)
+        {
+            throw new InvalidDataException($"mod_code_replacements: 0x{address:X8} is not inside the mod's code.");
+        }
+
+        var word = moduleImage.AsSpan(checked((int)(address - moduleGuestBase)), 4);
+        var found = BinaryPrimitives.ReadUInt32BigEndian(word);
+        if (found != replacement.Original)
+        {
+            throw new InvalidDataException(
+                $"mod_code_replacements: 0x{address:X8} holds 0x{found:X8}, expected 0x{replacement.Original:X8}.");
+        }
+
+        BinaryPrimitives.WriteUInt32BigEndian(word, replacement.Replacement);
+    }
+
     /// <summary>
     /// Makes one of the mod's own functions return 0 at once. Refuses an address that does not start
     /// with a stack frame, so a different Code.pul version stops the build instead of being corrupted.

@@ -1,3 +1,4 @@
+using Translator.Core.Mods;
 using System.Globalization;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
@@ -144,6 +145,19 @@ internal sealed class TranslationProjectConfig
                         text, $"profiles.{name}.skipped_mod_functions[{index}]")!.Value)
                     .Distinct()
                     .Order()
+                    .ToArray(),
+                (profileDto.ModCodeReplacements ?? [])
+                    .Select((entry, index) =>
+                    {
+                        var at = $"profiles.{name}.mod_code_replacements[{index}]";
+                        return new ModCodeReplacement(
+                            ParseOptionalUInt32(entry.Address, $"{at}.address")
+                                ?? throw new InvalidDataException($"{at}.address is missing."),
+                            ParseOptionalUInt32(entry.Original, $"{at}.original")
+                                ?? throw new InvalidDataException($"{at}.original is missing."),
+                            ParseOptionalUInt32(entry.Replacement, $"{at}.replacement")
+                                ?? throw new InvalidDataException($"{at}.replacement is missing."));
+                    })
                     .ToArray());
         }
 
@@ -456,6 +470,14 @@ internal sealed class TranslationProjectConfig
         public RiivolutionDto? Riivolution { get; init; }
         public List<string>? RuntimePatchedInstructions { get; init; }
         public List<string>? SkippedModFunctions { get; init; }
+        public List<ModCodeReplacementDto>? ModCodeReplacements { get; init; }
+    }
+
+    private sealed class ModCodeReplacementDto
+    {
+        public string? Address { get; init; }
+        public string? Original { get; init; }
+        public string? Replacement { get; init; }
     }
 
     private sealed class RiivolutionDto
@@ -514,7 +536,9 @@ internal sealed record ProjectProfile(
     /// <summary>Base-game instructions the mod rewrites while running (see PpcLifter.LiftRuntimePatched).</summary>
     IReadOnlyList<uint> RuntimePatchedInstructions,
     /// <summary>Functions of the mod itself that only return 0 (its online setup, for an offline build).</summary>
-    IReadOnlyList<uint> SkippedModFunctions);
+    IReadOnlyList<uint> SkippedModFunctions,
+    /// <summary>Single instructions of the mod swapped for an equivalent the translator can follow.</summary>
+    IReadOnlyList<ModCodeReplacement> ModCodeReplacements);
 internal sealed record ProjectRiivolution(
     string Xml,
     IReadOnlyList<ProjectRiivolutionOption> Options);

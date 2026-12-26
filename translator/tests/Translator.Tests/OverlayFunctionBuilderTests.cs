@@ -96,4 +96,20 @@ public class OverlayFunctionBuilderTests
         Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.SkipModuleFunction(image, moduleBase, moduleBase + 0x18));
         Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.SkipModuleFunction(image, moduleBase, moduleBase + 0x20));
     }
+
+    [Fact]
+    public void ModInstructionIsReplacedOnlyWhenTheOriginalMatches()
+    {
+        const uint moduleBase = 0x81800000u;
+        var image = new byte[8];
+        BinaryPrimitives.WriteUInt32BigEndian(image.AsSpan(4), 0x4E800420u); // bctr
+
+        OverlayFunctionBuilder.ReplaceModuleInstruction(image, moduleBase, new(moduleBase + 4, 0x4E800420u, 0x4E800020u));
+
+        Assert.Equal(0x4E800020u, BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(4)));
+        Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.ReplaceModuleInstruction(
+            image, moduleBase, new(moduleBase + 4, 0x4E800420u, 0x4E800020u)));
+        Assert.Throws<InvalidDataException>(() => OverlayFunctionBuilder.ReplaceModuleInstruction(
+            image, moduleBase, new(moduleBase + 8, 0u, 0u)));
+    }
 }

@@ -1810,8 +1810,14 @@ int RunTranslateModCore(string[] argsTail, string? outputDirectoryOverride)
     var relocatedModuleImagePath = Path.Combine(outDir, "overlay_images", overlayBuild.ModuleImageFile);
     var relocatedModuleImage = File.ReadAllBytes(relocatedModuleImagePath);
     var skippedModFunctions = profile?.SkippedModFunctions ?? [];
-    if (skippedModFunctions.Count != 0)
+    var modCodeReplacements = profile?.ModCodeReplacements ?? [];
+    if (skippedModFunctions.Count != 0 || modCodeReplacements.Count != 0)
     {
+        foreach (var replacement in modCodeReplacements)
+        {
+            OverlayFunctionBuilder.ReplaceModuleInstruction(relocatedModuleImage, moduleGuestBase, replacement);
+            Console.WriteLine($"  replaced mod instruction: 0x{replacement.Address:X8} 0x{replacement.Original:X8} -> 0x{replacement.Replacement:X8}");
+        }
         foreach (var address in skippedModFunctions)
         {
             OverlayFunctionBuilder.SkipModuleFunction(relocatedModuleImage, moduleGuestBase, address);
