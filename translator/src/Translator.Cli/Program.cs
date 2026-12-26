@@ -2222,7 +2222,7 @@ static IReadOnlyList<(uint Address, uint Word)> ReadRuntimePatchedWords(
         if (!PpcLifter.IsSupportedRuntimePatchedWord(word))
         {
             throw new InvalidDataException(
-                $"runtime_patched_instructions: 0x{address:X8} (0x{word:X8}) is not addi, bl or nop.");
+                $"runtime_patched_instructions: 0x{address:X8} (0x{word:X8}) is not a supported shape.");
         }
         return (address, word);
     }).ToArray();

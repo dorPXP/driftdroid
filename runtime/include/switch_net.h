@@ -22,12 +22,26 @@ struct Json {
     std::vector<Json> array;
     std::vector<std::pair<std::string, Json>> object;
 
+    // Defined below the struct: the standard library may need the finished type for pair<..., Json>.
+    Json();
+    Json(const Json&);
+    Json(Json&&) noexcept;
+    Json& operator=(const Json&);
+    Json& operator=(Json&&) noexcept;
+    ~Json();
+
     const Json* Get(const char* key) const;
     std::string Str(const char* key, const std::string& fallback = "") const;
     double Num(const char* key, double fallback = 0) const;
     bool Bool(const char* key, bool fallback = false) const;
     bool Has(const char* key) const { return Get(key) != nullptr && Get(key)->type != Type::Null; }
 };
+inline Json::Json() = default;
+inline Json::Json(const Json&) = default;
+inline Json::Json(Json&&) noexcept = default;
+inline Json& Json::operator=(const Json&) = default;
+inline Json& Json::operator=(Json&&) noexcept = default;
+inline Json::~Json() = default;
 
 // False on malformed input (nesting deeper than 64 is refused).
 bool ParseJson(const std::string& text, Json* out);

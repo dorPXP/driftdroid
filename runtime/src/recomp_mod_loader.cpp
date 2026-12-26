@@ -226,6 +226,10 @@ bool IsAllowedRuntimePatch(uint32_t address, size_t length, uint64_t value) {
     if ((it->second >> 26) == 14u) {
         return (word >> 16) == (it->second >> 16);
     }
+    if ((it->second >> 26) == 21u) {
+        // rlwinm rA, rA, ... or its cleared form, li rA, 0.
+        return word == it->second || word == (0x38000000u | (((it->second >> 16) & 31u) << 21));
+    }
     return word == 0x60000000u || (word & 0xFC000003u) == 0x48000001u;
 }
 
