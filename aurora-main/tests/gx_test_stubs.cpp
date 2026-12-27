@@ -11,6 +11,7 @@
 #include "gfx/texture.hpp"
 #include "gx/pipeline.hpp"
 #include "gx/shader_info.hpp"
+#include "gx/vertex_repack.hpp"
 #include "internal.hpp"
 #include "webgpu/gpu.hpp"
 
@@ -23,6 +24,8 @@
 #include <utility>
 #include <vector>
 #include <fmt/format.h>
+
+static aurora::Module Log("aurora::gx_tests"); // used by CHECK
 
 namespace {
 aurora::Vec2<uint32_t> s_logicalFbSize{640, 480};
@@ -280,6 +283,8 @@ Range push_verts(const uint8_t* data, size_t length) {
   s_lastPushedVertices.assign(data, data + length);
   return {};
 }
+Range push_verts_aligned(const uint8_t* data, size_t length, size_t) { return push_verts(data, length); }
+bool verts_fit(size_t) { return true; }
 Range push_indices(const uint8_t* data, size_t length) {
   CHECK(length % sizeof(uint16_t) == 0, "unaligned test index upload");
   s_lastPushedIndices.resize(length / sizeof(uint16_t));
@@ -552,3 +557,20 @@ void aurora::gfx::push_debug_group(std::string) {}
 void aurora_push_debug_group(const char*) {}
 void aurora_pop_debug_group() {}
 void aurora::gfx::insert_debug_marker(std::string) {}
+
+namespace aurora {
+void service_producer_wait() noexcept {}
+namespace gx {
+bool UseReversedZ = true;
+namespace vertex_repack { // off, as on GPUs that do not need it
+bool enabled() noexcept { return {}; }
+bool all_draws() noexcept { return {}; }
+u8 repacked_layout(std::array<AttrConfig, MaxVtxAttr>& attrs) noexcept { return {}; }
+const std::vector<u8>& repack(GXVtxFmt fmt, const u8* vertices, u16 count, u32 srcStride) {
+  static const std::vector<u8> none;
+  return none;
+}
+void note_pipeline(u64 sourceHash, u64 repackedHash, u32 srcStride, u32 dstStride) noexcept { return ; }
+} // namespace vertex_repack
+} // namespace gx
+} // namespace aurora

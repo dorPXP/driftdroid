@@ -4946,3 +4946,19 @@ TEST_F(GXFifoTest, Composite_TevSetup) {
   EXPECT_EQ(g_gxState.tevStages[0].colorPass.d, GX_CC_TEXC);
   EXPECT_EQ(g_gxState.tevStages[0].alphaPass.d, GX_CA_TEXA);
 }
+
+TEST_F(GXFifoTest, TevOrder_GuestMinusOneTexture) {
+  // nw4r::ef passes -1 as coordinate and map when an effect's stage wants the particle texture and
+  // the particle has none (Mario Kart Wii Deluxe's trick effects). The SDK compares the coordinate
+  // as a signed number, so the stage stays "valid"; the map must not index the 8 texture registers.
+  GXSetNumTevStages(1);
+  GXSetTevOrder(GX_TEVSTAGE0, static_cast<GXTexCoordID>(0xFFFFFFFFu), static_cast<GXTexMapID>(0xFFFFFFFFu),
+                GX_COLOR0A0);
+  auto bytes = flush_and_capture();
+
+  reset_gx_state();
+  decode_fifo(bytes);
+
+  EXPECT_EQ(g_gxState.tevStages[0].texMapId, GX_TEXMAP_NULL);
+  EXPECT_EQ(g_gxState.tevStages[0].channelId, GX_COLOR0A0);
+}

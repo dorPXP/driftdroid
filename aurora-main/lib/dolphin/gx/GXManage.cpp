@@ -467,7 +467,9 @@ void __GXSetSUTexRegs() {
     } else {
       coord = GET_REG_FIELD(*ptref, 3, 3);
     }
-    if (tmap != 0xFF && !(__gx->tcsManEnab & (1 << coord)) && (__gx->texmapValid & (1u << i))) {
+    // The SDK only skips 0xFF. Guest code can pass -1 (nw4r::ef, an effect stage whose particle has no
+    // texture): on the console that index wraps to nearby memory, here it is 4 GB past the array.
+    if (tmap < GX_MAX_TEXMAP && !(__gx->tcsManEnab & (1 << coord)) && (__gx->texmapValid & (1u << i))) {
       __SetSURegs(tmap, coord);
     }
   }
