@@ -286,6 +286,15 @@ constexpr std::array<const char*, PAD_BUTTON_COUNT> kClassicProPreset = {
     "back",           // Z
     "left_trigger,left_shoulder",    // L: ZL or L
     "right_trigger,right_shoulder",  // R: ZR or R
+#elif defined(__ANDROID__)
+    "east",           // A
+    "south",          // B
+    "north",          // X
+    "west",           // Y
+    "start",          // Start
+    "back",           // Z
+    "left_trigger,left_shoulder",    // L: L2 or L1
+    "right_trigger,right_shoulder",  // R: R2 or R1
 #else
     "east",           // A
     "south",          // B

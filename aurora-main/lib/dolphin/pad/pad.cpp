@@ -925,7 +925,7 @@ u32 PADRead(PADStatus* status) {
         }
         noteTriggerBinding(mapping.nativeButton);
 
-#if !defined(__SWITCH__)
+#if !defined(__SWITCH__) && !defined(__ANDROID__)
         if (mapping.padButton == PAD_TRIGGER_L) {
           leftTriggerSet = true;
         }
@@ -933,7 +933,7 @@ u32 PADRead(PADStatus* status) {
           rightTriggerSet = true;
         }
 #else
-        // On Switch the bumpers are second bindings for GC L/R next to ZL/ZR (settings_overlay's
+        // On Switch/Android the bumpers are second bindings for GC L/R next to ZL/ZR (settings_overlay's
         // ApplyConfiguredMappings); they must not switch the analog triggers' digital press off.
         (void)leftTriggerSet;
         (void)rightTriggerSet;
