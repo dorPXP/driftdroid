@@ -814,12 +814,17 @@ class ModePickerActivity : Activity(), SheetThemed {
     internal fun playModGame(mod: ModGames.ModGame) {
         UiSounds.playClick(this)
         when {
-            !mod.usable ->
-                DriftSheet.message(
-                    this,
-                    mod.name,
+            !mod.usable -> {
+                val sheet = DriftSheet(this, mod.name, compact = true)
+                sheet.note(
                     T("This mod pack was made for a different version of DriftDroid. Make a new one with the DriftDroid Builder for this version and import it. The mod's files stay."),
                 )
+                sheet.button("Import game pack", DriftUi.Style.PRIMARY) {
+                    sheet.dismiss()
+                    importGamePack()
+                }
+                sheet.show()
+            }
             !ModGames.hasFiles(this, mod) -> pickModGameFiles(mod)
             else -> {
                 val intent = Intent(this, MainActivity::class.java)
