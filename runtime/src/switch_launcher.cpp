@@ -815,7 +815,7 @@ struct Ui {
     int itemCount = 0;                   // items on the previous frame's screen (0 = unknown)
     bool selMoved = false;               // the highlight moved this frame: scroll it into view
     bool navHorizontal = false;          // left/right moves the highlight instead of up/down
-    bool navBoth = false;                // left/right and up/down both walk the items in drawing order
+    bool navBoth = true;                 // left/right and up/down both walk the items in drawing order (Home, the first screen)
     std::vector<char> enabled;           // this frame, per item
     std::vector<char> prevEnabled;       // previous frame, used to skip disabled items
     bool starting = false;   // Play pressed: show the splash, then hand over to the game
