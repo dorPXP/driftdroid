@@ -71,6 +71,7 @@ class Extractor:
         self.prebuilt = set()
         self.headers = set()
         self.unity_game_sources = {}
+        self.profiles = []       # (.gcda in the build folder, its place in the player's)
         self.external = {}       # toolkit-relative path -> file outside the build folder
 
     # --- paths ---------------------------------------------------------------------------------
@@ -181,6 +182,12 @@ class Extractor:
         group["files"].append(name)
         new_obj = f"{group['objectDir']}/{name}.o"
         self.obj_to_group[rel_obj] = (group_id, new_obj)
+        # Switch profile (MKW_PGO=use): GCC reads x.gcda beside x.o. The file holds function hashes and
+        # counts, no code. A player's GCC of another version ignores it.
+        if "-fprofile-use" in argv:
+            profile = os.path.splitext(rel_obj)[0] + ".gcda"
+            if os.path.isfile(os.path.join(self.build, profile)):
+                self.profiles.append((profile, os.path.splitext(new_obj)[0] + ".gcda"))
         self.game_outputs.add(rel_obj)
         self.collect_headers(rel_obj)
 
@@ -296,6 +303,10 @@ class Extractor:
             dst = os.path.join(prebuilt_root, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(os.path.join(self.build, rel), dst)
+        for rel, new_rel in self.profiles:
+            dst = os.path.join(prebuilt_root, new_rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(os.path.join(self.build, rel), dst)
         for rel, src in sorted(self.external.items()):
             dst = os.path.join(prebuilt_root, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -320,7 +331,7 @@ class Extractor:
         with open(os.path.join(self.out, "plan.json"), "w") as f:
             json.dump(plan, f, indent=1)
         print(f"groups={len(self.groups)} steps={len(self.steps)} prebuilt={len(self.prebuilt)} "
-              f"headers={len(self.headers)}")
+              f"headers={len(self.headers)} profiles={len(self.profiles)}")
 
 
 def main():
