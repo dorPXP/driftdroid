@@ -222,6 +222,8 @@ Rewind. A game pack fits one app version, so make a new one with the matching bu
 
 DriftDroid Builder also makes the **Switch** version (`DriftDroid.nro` and `RetroRewind.nro`); that
 needs devkitPro's "Switch Development" tools installed on the PC.
+1.4.2 is the exception: its Releases page also has the ready-made Switch files and mod packs. Later
+releases need the Builder again.
 
 **Installing on the Switch.** Copy the files to the SD card one by one; don't drag the whole `switch`
 output folder over, or the files end up in the wrong place.

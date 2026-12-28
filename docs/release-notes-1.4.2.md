@@ -3,19 +3,39 @@
 **Retro Rewind 6.14.3**, which Retro WFC now needs (error 22010), two mods, more speed,
 and a few fixes.
 
-## Updating
+## Installing and updating
 
-- **Android:** install the APK over your current DriftDroid. Don't uninstall first. Then press Play on
-  Retro Rewind; it updates its files to 6.14.3 by itself. You don't need a PC.
-- **Switch:** make new files with DriftDroid Builder 1.4.2 and copy **both**: `DriftDroid.nro` to
-  `/switch/` and `RetroRewind.nro` to `/switch/WiiCompiled/`. Then open DriftDroid and choose
-  **Update Retro Rewind**. From 6.13.5 that is about 370 MB.
+You need your own Mario Kart Wii (PAL, RMCP01) as an `.iso` or `.wbfs`, as before. You don't need a PC for this
+release: the files below are ready to use.
+
+- **Android:** install `DriftDroid-v1.4.2.apk` over your current DriftDroid. Don't uninstall first. On a new
+  install, import your game file. Then press Play on Retro Rewind; it updates its files to 6.14.3 by itself.
+- **Switch:** copy `DriftDroid.nro` to `/switch/` and `RetroRewind.nro` to `/switch/WiiCompiled/`, and put your
+  game file in `/switch/WiiCompiled/`. Then open DriftDroid and choose **Update Retro Rewind**. From 6.13.5
+  that is about 370 MB. Start DriftDroid from a game's tile while holding R, not from the Album.
+
+### Item Fever and Mario Kart Wii Deluxe
+
+Download the mod from its own page first, the **Riivolution** version: Item Fever 1.1.2 or Mario Kart Wii
+Deluxe X.5. Keep its `.zip`; DriftDroid's files below hold only the game code, not the mod's tracks and
+pictures.
+
+- **Android:** copy `DriftDroid-ItemFever-1.4.2.zip` or `DriftDroid-MKWDeluxe-1.4.2.zip` **and** the mod's own
+  `.zip` to your phone. In DriftDroid, tap **Import game pack** and pick DriftDroid's file. The mod then shows
+  up on Home and asks for the mod's own `.zip`.
+- **Switch:** copy `ItemFever.nro` or `MKWDeluxe.nro` to `/switch/WiiCompiled/`, and unpack the mod's own
+  `.zip` onto the SD card as you would for a Wii. DriftDroid shows it under **More games**.
+
+### After this release
+
+This is the last release with ready-made Switch files and mod packs. From the next DriftDroid update on,
+make them on your PC with DriftDroid Builder (Windows or Linux), which is also here. The Builder can already
+make everything in this release from your own game file.
 
 ## New
 
 - **Item Fever** by Kiwinner and **Mario Kart Wii Deluxe** by FJRoyet and the Deluxe Team, on Android
-  and Switch. Make them with DriftDroid Builder 1.4.2 from your own game and the mod's download; they
-  then show up in the launcher with their logos.
+  and Switch. They show up in the launcher with their logos. See **Item Fever and Mario Kart Wii Deluxe** above.
   Both are offline only. Item Fever 1.1.2 and Mario Kart Wii Deluxe X.5 are the versions that work.
 - A new app icon for the New Year.
 
