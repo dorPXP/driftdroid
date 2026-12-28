@@ -71,6 +71,18 @@ def main() -> int:
             o for o in find_objs(wiicompiled_dir)
             if "base_product.cpp.o" not in o and "combined_product.cpp.o" not in o
         ]
+    # The folders keep objects of earlier translations (another Retro Rewind release has other shard
+    # names); linked in, they define functions twice. Only what the current build links counts.
+    linked = set()
+    for target in ("RetroRewind", "WiiCompiled"):
+        line = subprocess.run([ninja, "-t", "commands", target], cwd=build_dir, capture_output=True,
+                              text=True, check=True).stdout.strip().splitlines()[-1]
+        linked.update(os.path.normpath(os.path.join(build_dir, t)) for t in line.split() if t.endswith(".o"))
+    stale = [o for o in retro_objs + base_objs if os.path.normpath(o) not in linked]
+    retro_objs = [o for o in retro_objs if os.path.normpath(o) in linked]
+    base_objs = [o for o in base_objs if os.path.normpath(o) in linked]
+    print(f"[combined-lib] {len(stale)} objects of earlier builds ignored")
+
     # combined_product.cpp is its own dedicated CMake OBJECT target (mkw_combined_product, see
     # PublicProducts.cmake) - NOT part of WiiCompiled.dir's own object tree. A stale path here
     # (this one, pointing at WiiCompiled.dir, silently found and linked a leftover object from
