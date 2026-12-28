@@ -16,6 +16,8 @@ and a few fixes.
 - **Item Fever** by Kiwinner and **Mario Kart Wii Deluxe** by FJRoyet and the Deluxe Team, on Android
   and Switch. Make them with DriftDroid Builder 1.4.2 from your own game and the mod's download; they
   then show up in the launcher with their logos.
+  Both are offline only. Item Fever 1.1.2 and Mario Kart Wii Deluxe X.5 are the versions that work.
+- A new app icon for the New Year.
 
 ## Faster
 
@@ -41,3 +43,28 @@ and a few fixes.
 - Android: sound comes back after you switch apps or the sound output changes.
 - The launcher reads VR and BR from Retro Rewind 6.14's new rating file.
 - Black frames no longer flicker over the game while it starts (from KartPad).
+
+## Known issues
+
+- Item Fever on the Switch can drop to about 30 FPS with item rain and loot party on, even overclocked.
+- Mario Kart Wii Deluxe has its own bloom and blur, which are strong by default. You can turn them down in
+  the mod's own settings.
+- Switch: only the newest run's log is useful. If the game crashes, copy `log.txt` and `stderr.txt` from
+  `/switch/WiiCompiled/` before you open DriftDroid again.
+- Pressing R while standing still drives backwards. The original game does this too; hold accelerate and
+  press R to hop (#26).
+- Modded characters may not appear in menus.
+- Some players report that a gamepad is not detected (#13), accelerate stops responding (#3), or crashes
+  before or during a race (#11, #23, #28, #35, #53). We don't know yet whether 1.4.2 changes these. If it
+  happens to you, please attach diagnostics.
+
+## What was tested
+
+By hand, on one phone (Adreno 642L, Android 12) and one Switch:
+
+- **Retro Rewind 6.14.3 online:** a full race on each, with no crash.
+- **Original game, Item Fever, and Mario Kart Wii Deluxe with tricks:** played on each.
+- The game code in the released files is the code that was tested; the app icon was changed afterwards.
+
+**Not tested:** real Windows for the Builder, updating straight from 1.4.0, other phones, and how much
+faster the Android changes are.
