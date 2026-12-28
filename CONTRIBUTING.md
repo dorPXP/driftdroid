@@ -156,6 +156,8 @@ useful report names the device, the Android version, the DriftDroid version,
 whether it's Original or Retro Rewind, and includes the runtime log if you can
 get it.
 
+PLEASE DO NOT REPORT BUGS AND NAME THEM [BUG]!!!!!!!!!!!!!! PUT A S HORT DESCRIPTION OF THE ISSUE IN THE NAME JEEEEFIRNIVERIVNIDRNV
+
 ## A note on related projects
 
 WiiCompiled, KartPad, Wheel Wizard, and other projects in this ecosystem are
