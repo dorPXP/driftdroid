@@ -521,7 +521,7 @@ Art g_logo{0, 720, 134, kLogoPixels};
 Art g_baseBanner{0, 840, 192, kBaseBannerPixels};
 Art g_retroBanner{0, 840, 192, kRetroBannerPixels};
 
-// DriftDroid's own art for the Builder's other mods. Their own is theirs, so it is not used here.
+// The logos of the Builder's other mods, on a banner of the same shape.
 constexpr unsigned char kItemFeverBannerPixels[] = {
 #embed "../assets/switch_launcher/channel_item_fever_840x192.rgba"
 };
@@ -743,7 +743,8 @@ bool DotsButton(const char* id, float x, float y, float w, float h) {
 }
 
 // A small grey utility button with a top-to-bottom gradient and a centred label.
-bool GreyButton(const char* id, const char* label, float x, float y, float w, float h) {
+// With `art`, a banner fills the button's left end and the label is centred in what is left.
+bool GreyButton(const char* id, const char* label, float x, float y, float w, float h, Art* art = nullptr) {
     const int index = NextItem(true);
     ImGui::SetCursorScreenPos(g.P(x, y));
     const bool clicked = ImGui::InvisibleButton(id, g.Sz(w, h));
@@ -775,7 +776,14 @@ bool GreyButton(const char* id, const char* label, float x, float y, float w, fl
                       IM_COL32(255, 255, 255, 235), radius + 3 * g.s, 0, 3.0f * g.s);
     }
     const ImU32 greyText = Pal().classic ? (active ? IM_COL32_WHITE : IM_COL32(0xDD, 0xDD, 0xDD, 255)) : Pal().text;
-    TextCentered(x + w * 0.5f, y + h * 0.5f - 12, 21, greyText, label);
+    float textX = x + w * 0.5f;
+    if (art != nullptr) {
+        const float artW = h * static_cast<float>(art->width) / static_cast<float>(art->height);
+        g.dl->AddImageRounded(ArtTexture(*art), a, ImVec2(a.x + artW * g.s, b.y), ImVec2(0, 0), ImVec2(1, 1),
+                              IM_COL32_WHITE, radius, ImDrawFlags_RoundCornersLeft);
+        textX = x + artW + (w - artW) * 0.5f;
+    }
+    TextCentered(textX, y + h * 0.5f - 12, 21, greyText, label);
     return pressed;
 }
 
@@ -1499,7 +1507,7 @@ void DrawHome(Ui& ui) {
         const float mw = (1152.0f - gap * (n - 1)) / n;
         float mx = 64;
         for (const ModOnCard& game : ui.modGames) {
-            if (GreyButton(game.mod->id, game.mod->name, mx, 474, mw, 60)) {
+            if (GreyButton(game.mod->id, game.mod->name, mx, 474, mw, 60, &ModBanner(*game.mod))) {
                 if (!installed) {
                     Notify(ui, "Install Mario Kart Wii first.");
                 } else if (!game.app) {
