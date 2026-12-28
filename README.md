@@ -453,6 +453,9 @@ position-tracked).
   WiiConnect24 bootstrap tree bundled with the runtime.
 - **[Retro Rewind](https://wiki.tockdom.com/wiki/Retro_Rewind)** by ZPL and team - the mod
   distribution the underlying runtime supports.
+- **[Item Fever](https://gamebanana.com/mods/731930)** by Kiwinner, and **Mario Kart Wii Deluxe** by
+  FJRoyet and the Deluxe Team - the two mods DriftDroid Builder can add. Their names and logos in the
+  launchers are theirs.
 - **[KartPad](https://github.com/chrissotraidis/kartpad)** by Chris Sotraidis - the iOS/Android
   sibling port this fork's settings sidebar layout, touch control styling, and motion (tilt)
   steering calibration curve were directly modeled on, and the source of several GX command
