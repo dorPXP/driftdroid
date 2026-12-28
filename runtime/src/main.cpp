@@ -2437,7 +2437,9 @@ void PinCallingThreadToFastestCores() {
             CPU_SET(cpu, &mask);
         }
     }
-    if (CPU_COUNT(&mask) == 0) {
+    // Threads started later inherit this mask. On a chip with two fast cores (Helio G99 and other
+    // 2+6 designs) that put the whole game, sound and drawing on those two; leave it to the system.
+    if (CPU_COUNT(&mask) < 4) {
         return;
     }
     if (sched_setaffinity(0, sizeof(mask), &mask) != 0) {

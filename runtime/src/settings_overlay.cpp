@@ -27,6 +27,7 @@
 
 #include <array>
 #include <algorithm>
+#include <fstream>
 #include <atomic>
 #include <bitset>
 #include <cctype>
@@ -175,6 +176,24 @@ AuroraVertexRepackMode VertexRepackModeForChoice(int choice) {
 bool g_threadedGx = RuntimeConfigFile::ThreadedGx(true);
 #else
 bool g_threadedGx = RuntimeConfigFile::ThreadedGx(false);
+#endif
+#if defined(__ANDROID__)
+// Four or more cores faster than the slowest kind. Two (Helio G99 and other 2+6 chips) are busy with
+// the game and the drawing already.
+bool HasFourFastCores() {
+    std::vector<long> speeds;
+    for (int cpu = 0; cpu < 32; ++cpu) {
+        std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq");
+        if (long speed = 0; file >> speed && speed > 0) {
+            speeds.push_back(speed);
+        }
+    }
+    if (speeds.empty()) {
+        return false;
+    }
+    const long slowest = *std::min_element(speeds.begin(), speeds.end());
+    return std::count_if(speeds.begin(), speeds.end(), [slowest](long speed) { return speed > slowest; }) >= 4;
+}
 #endif
 bool g_thermalAutoQuality = RuntimeConfigFile::ThermalAutoQuality(false);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -1634,6 +1653,12 @@ void DrawGraphicsSettings() {
         RuntimeConfigFile::SetLowDetailComputerKarts(g_lowDetailComputerKarts);
     }
     ImGui::TextDisabled(TR("Applies from the next race."));
+    if (RuntimeProduct::IsRetroRewind()) {
+        // The game's split-screen models: costumes ship none, so the plain character is used (issue #40).
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", TR("Retro Rewind costumes don't show on computer players while this is on."));
+        ImGui::PopTextWrapPos();
+    }
     if (ui::Toggle("30 FPS races (normal speed, half the frames)", &g_thirtyFpsRaces)) {
         RuntimeSetThirtyFpsRaces(g_thirtyFpsRaces);
         RuntimeConfigFile::SetThirtyFpsRaces(g_thirtyFpsRaces);
@@ -2844,7 +2869,9 @@ void InitializeRuntimeSettings() noexcept {
                "dynamically indexed form"
             << std::endl;
     }
-    g_threadedGx = RuntimeConfigFile::ThreadedGx(false);
+    // With no saved choice: on for phones with cores to spare. Dawn's OpenGL ES backend works on one thread.
+    g_threadedGx = RuntimeConfigFile::ThreadedGx(aurora_get_backend() == BACKEND_VULKAN && HasFourFastCores());
+    RT_LOG(RT_TAG_RUNTIME) << "multithreaded graphics: " << (g_threadedGx ? "on" : "off") << std::endl;
     g_thermalAutoQuality = RuntimeConfigFile::ThermalAutoQuality(false);
     g_showFps = RuntimeConfigFile::ShowFps(true);
     g_showShaderCompilation = RuntimeConfigFile::ShowShaderCompilation(true);

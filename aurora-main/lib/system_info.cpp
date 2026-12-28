@@ -397,6 +397,11 @@ void pin_calling_thread_to_core_tier(CoreTier tier) noexcept {
   if (CPU_COUNT(&mask) == 0) {
     return;
   }
+  // With two fast cores (Helio G99 and other 2+6 chips) four or five busy threads would share them while the rest
+  // idles; the system's own placement is better there.
+  if (tier == CoreTier::Fast && CPU_COUNT(&mask) < 4) {
+    return;
+  }
   if (sched_setaffinity(0, sizeof(mask), &mask) != 0) {
     // Some Android cgroup/cpuset configurations refuse a mask outside what's currently allowed
     // (e.g. a backgrounded process's cpuset) - non-fatal, the thread just keeps its affinity.
