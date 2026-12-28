@@ -3,28 +3,50 @@
 **Retro Rewind 6.14.3**, which Retro WFC now needs (error 22010), two mods, more speed,
 and a few fixes.
 
-## Installing and updating
+## How to install
 
-You need your own Mario Kart Wii (PAL, RMCP01) as an `.iso` or `.wbfs`, as before. You don't need a PC for this
-release: the files below are ready to use.
+You need your own **Mario Kart Wii, PAL version (RMCP01)**, as an `.iso` or `.wbfs` file. You don't need a PC
+for this release: all the files are ready below.
 
-- **Android:** install `DriftDroid-v1.4.2.apk` over your current DriftDroid. Don't uninstall first. On a new
-  install, import your game file. Then press Play on Retro Rewind; it updates its files to 6.14.3 by itself.
-- **Switch:** copy `DriftDroid.nro` to `/switch/` and `RetroRewind.nro` to `/switch/WiiCompiled/`, and put your
-  game file in `/switch/WiiCompiled/`. Then open DriftDroid and choose **Update Retro Rewind**. From 6.13.5
-  that is about 370 MB. Start DriftDroid from a game's tile while holding R, not from the Album.
+### Android
 
-### Item Fever and Mario Kart Wii Deluxe
+1. Download `DriftDroid-v1.4.2.apk` on your phone and open it. If Android asks, allow installing apps from
+   your browser or file manager.
+   - **Already have DriftDroid?** Just install it over the old one. Don't uninstall first, or you lose your
+     saves.
+2. Open DriftDroid, tap **Install with ISO/WBFS** and pick your game file. (Skip this if you're updating.)
+3. To play Retro Rewind, press Play on its card. The first time, it downloads Retro Rewind 6.14.3 by itself.
 
-Download the mod from its own page first, the **Riivolution** version: Item Fever 1.1.2 or Mario Kart Wii
-Deluxe X.5. Keep its `.zip`; DriftDroid's files below hold only the game code, not the mod's tracks and
-pictures.
+### Switch
 
-- **Android:** copy `DriftDroid-ItemFever-1.4.2.zip` or `DriftDroid-MKWDeluxe-1.4.2.zip` **and** the mod's own
-  `.zip` to your phone. In DriftDroid, tap **Import game pack** and pick DriftDroid's file. The mod then shows
-  up on Home and asks for the mod's own `.zip`.
-- **Switch:** copy `ItemFever.nro` or `MKWDeluxe.nro` to `/switch/WiiCompiled/`, and unpack the mod's own
-  `.zip` onto the SD card as you would for a Wii. DriftDroid shows it under **More games**.
+You need a Switch with custom firmware (Atmosphère) and the homebrew menu.
+
+1. On the SD card, put `DriftDroid.nro` directly in the `/switch/` folder.
+2. Make a folder named exactly `WiiCompiled` inside `/switch/`, and put your game file in it.
+3. For Retro Rewind, put `RetroRewind.nro` in that same `/switch/WiiCompiled/` folder.
+4. Open the homebrew menu by **holding R while you start any game**, and pick DriftDroid. Don't open it from
+   the Album: it gets too little memory there and can crash.
+5. For Retro Rewind, choose **Download Retro Rewind** on its card (about 1.8 GB). If you had an older
+   one, choose **Update Retro Rewind** instead; from 6.13.5 that is about 370 MB.
+
+Copy the files one by one. Don't drag whole folders over, or they end up in the wrong place.
+
+### Item Fever and Mario Kart Wii Deluxe (optional)
+
+First download the mod from its own page, the **Riivolution** version: Item Fever 1.1.2 or Mario Kart Wii
+Deluxe X.5. Keep its `.zip`. DriftDroid's files only hold the game code, not the mod's tracks and pictures,
+so you need both. Both mods are offline only.
+
+**Android:**
+1. Copy two files to your phone: `DriftDroid-ItemFever-1.4.2.zip` (or `DriftDroid-MKWDeluxe-1.4.2.zip`)
+   **and** the mod's own `.zip`.
+2. In DriftDroid, tap **Import game pack** and pick DriftDroid's file.
+3. The mod's card appears on Home. Tap it and pick the mod's own `.zip` when it asks.
+
+**Switch:**
+1. Put `ItemFever.nro` (or `MKWDeluxe.nro`) in `/switch/WiiCompiled/`.
+2. Unpack the mod's own `.zip` onto the root of the SD card, as you would for a Wii.
+3. Open DriftDroid. The mod is under **More games**.
 
 ### After this release
 
