@@ -1286,25 +1286,12 @@ void encode_presentation_snapshot(const wgpu::CommandEncoder& encoder,
     pass.SetViewport(viewport.left, viewport.top, viewport.width, viewport.height,
                      viewport.znear, viewport.zfar);
     pass.Draw(3);
-    pass.End();
-  }
-  if (includeImGui) {
-    const std::array attachments{
-        wgpu::RenderPassColorAttachment{
-            .view = image.texture.view,
-            .loadOp = wgpu::LoadOp::Load,
-            .storeOp = wgpu::StoreOp::Store,
-        },
-    };
-    const wgpu::RenderPassDescriptor renderPassDescriptor{
-        .label = "Snapshot ImGui pass",
-        .colorAttachmentCount = attachments.size(),
-        .colorAttachments = attachments.data(),
-    };
-    const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
-    pass.SetViewport(0.f, 0.f, static_cast<float>(image.texture.size.width),
-                     static_cast<float>(image.texture.size.height), 0.f, 1.f);
-    imgui::render(pass);
+    if (includeImGui) {
+      // In the same pass: a second one makes a phone's GPU write the whole picture out and read it back.
+      pass.SetViewport(0.f, 0.f, static_cast<float>(image.texture.size.width),
+                       static_cast<float>(image.texture.size.height), 0.f, 1.f);
+      imgui::render(pass);
+    }
     pass.End();
   }
 }
