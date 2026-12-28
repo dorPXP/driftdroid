@@ -261,8 +261,9 @@ void PublishGameCubeButtons(uint16_t buttons, uint8_t triggerL, uint8_t triggerR
         // item trailing while the player's left/right (remote Up/Down) is held (PC probe,
         // 2026-10-24: the race item bit lasted one frame on Right, the whole hold on Up). So L
         // held trails the item like L on a GameCube pad, released throws it; with the stick back
-        // it is thrown backward at once.
-        if (item) remote |= down ? kButtonLeft : kButtonUp;
+        // it is thrown backward at once, with the stick up forward (issue #41: up was ignored, so
+        // bananas always went backward).
+        if (item) remote |= down ? kButtonLeft : (up ? kButtonRight : kButtonUp);
         // X or Y looks behind (X on a GameCube pad).
         if ((buttons & (kPadX | kPadY)) != 0) remote |= kButtonA;
     } else {
