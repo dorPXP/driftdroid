@@ -44,6 +44,7 @@ The iOS and Android sibling port by Chris Sotraidis.
 | A game thread whose entry function returns leaves through the game's thread exit, and its stack is freed instead of leaked | Chris Sotraidis | runtime [2a770bb2](https://github.com/chrissotraidis/wiicompiled/commit/2a770bb2) |
 | Black frames are not shown over frames the game is presenting | Chris Sotraidis | runtime [56e7174d](https://github.com/chrissotraidis/wiicompiled/commit/56e7174d) (KartPad 0.8.9) |
 | Android sound output closes in the background and opens again; a failed output no longer turns the game's audio off (rewritten, without the reset of all of SDL audio) | Chris Sotraidis | runtime [ee6aef4f](https://github.com/chrissotraidis/wiicompiled/commit/ee6aef4f) (KartPad 0.8.15) |
+| A full texture cache keeps the textures in use instead of dropping and uploading them again (only that part, adapted) | Chris Sotraidis | runtime [efff9854](https://github.com/chrissotraidis/wiicompiled/commit/efff9854) (KartPad 0.8.16) |
 
 KartPad's vibration code goes through its Classic Controller path. Here it is rewritten for the
 GameCube pad path DriftDroid uses (aurora `pad.cpp` and `DeviceRumble.kt`). The behaviour follows

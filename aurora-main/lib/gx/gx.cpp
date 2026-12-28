@@ -69,6 +69,9 @@ static u64 s_staticTextureCacheValidationRevision = 1;
 // GXInvalidateTexAll means "the guest may have rewritten texture memory, so re-check anything cached from it before trusting it again".
 static u64 s_textureCacheStamps = 0;
 
+// Set when a cached texture's source bytes changed: the memos below still hold references to the old texture.
+static bool s_textureContentRetired = false;
+
 // Marks a cache artifact as reusable at the current validation revision.
 static inline void note_texture_cache_stamp() noexcept { ++s_textureCacheStamps; }
 
@@ -552,6 +555,82 @@ gfx::TextureHandle get_tlut_texture(const GXTlutObj_& tlut) {
   return handle;
 }
 
+// Textures whose source bytes the game overwrote (each new frame of a movie, mostly), kept to be written again.
+// Movies rewrite the same guest buffers up to 60 times a second; a new texture per picture meant hundreds of
+// megabytes of images waiting for their last reference to go away.
+struct RecycledTexture {
+  gfx::TextureHandle handle;
+  uint32_t retiredFrame = 0;
+};
+static std::vector<RecycledTexture> s_recycledTextures;
+#if defined(__SWITCH__)
+constexpr size_t kMaxRecycledTextures = 0; // deko3d keeps its own texture memory
+#else
+constexpr size_t kMaxRecycledTextures = 24;
+#endif
+// A frame cannot start recording before the GPU finished the one three frames earlier (its staging buffer has to map),
+// so a texture last drawn four frames ago, and that nothing else refers to, is no longer read by anything.
+constexpr uint32_t kRecycleAfterFrames = 4;
+constexpr uint32_t kRecycleIdleFrames = 120;
+
+static void retire_static_texture(gfx::TextureHandle handle) noexcept {
+  s_textureContentRetired = true;
+  if (!handle || handle->isReplacement || s_recycledTextures.size() >= kMaxRecycledTextures) {
+    return;
+  }
+  s_recycledTextures.push_back({std::move(handle), gfx::current_frame()});
+}
+
+static gfx::TextureHandle take_recycled_texture(const GXTexObj_& obj) noexcept {
+  const uint32_t frame = gfx::current_frame();
+  // The wait counts from when the last other reference went away: a texture still bound may be drawn this frame.
+  for (auto& texture : s_recycledTextures) {
+    if (texture.handle.use_count() > 1) {
+      texture.retiredFrame = frame;
+    }
+  }
+  for (auto it = s_recycledTextures.begin(); it != s_recycledTextures.end(); ++it) {
+    const auto& texture = *it->handle;
+    if (it->handle.use_count() == 1 && frame - it->retiredFrame >= kRecycleAfterFrames && texture.gxFormat == obj.format() &&
+        texture.size.width == obj.width() && texture.size.height == obj.height() &&
+        texture.mipCount == obj.mip_count()) {
+      auto handle = std::move(it->handle);
+      s_recycledTextures.erase(it);
+      return handle;
+    }
+  }
+  return {};
+}
+
+static void release_idle_recycled_textures() noexcept {
+  const uint32_t frame = gfx::current_frame();
+  std::erase_if(s_recycledTextures,
+                [frame](const RecycledTexture& item) { return frame - item.retiredFrame > kRecycleIdleFrames; });
+}
+
+// A full cache used to drop every texture nothing else held, including the ones on screen, which were then converted
+// and uploaded again a frame later. Only what no recent frame used goes now, and the search runs once in a while, not
+// for every new texture. From KartPad 0.8.16 (efff9854).
+constexpr u64 kPressureIdleRevisions = 192;
+static void release_source_textures_under_pressure() noexcept {
+  const u64 revision = s_staticTextureCacheValidationRevision;
+  static u64 s_lastSweep = 0;
+  if (revision >= s_lastSweep && revision - s_lastSweep < 64) {
+    return;
+  }
+  s_lastSweep = revision;
+  clear_static_source_front_cache();
+  for (auto& entry : s_textureResolveIdentityCache) {
+    if (entry.binding && revision - entry.validationRevision > kPressureIdleRevisions) {
+      entry.valid = false;
+      entry.binding.reset();
+    }
+  }
+  absl::erase_if(s_staticTextureSourceCache, [revision](const auto& item) {
+    return revision - item.second.validationRevision > kPressureIdleRevisions && item.second.handle.use_count() <= 1;
+  });
+}
+
 gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
   ZoneScoped;
   const bool canCacheUpload = !obj.no_cache() && can_cache_static_texture_upload(obj);
@@ -578,6 +657,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
     }
     if (auto it = s_staticTextureSourceCache.find(sourceKey); it != s_staticTextureSourceCache.end()) {
       if (!validate_static_texture_source_entry(sourceKey, it->second)) {
+        retire_static_texture(std::move(it->second.handle));
         s_staticTextureSourceCache.erase(it);
         clear_static_source_front_cache();
       } else {
@@ -604,15 +684,22 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
     const u32 dataSize = GXGetTexBufferSize(static_cast<u16>(obj.width()), static_cast<u16>(obj.height()),
                                             obj.format(), obj.has_mips(),
                                             obj.has_mips() ? static_cast<u8>(obj.mip_count() - 1) : 0);
-    handle = gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), obj.format(),
-                                        {static_cast<const uint8_t*>(obj.data), dataSize}, false, nameStr);
+    const ArrayRef<uint8_t> source{static_cast<const uint8_t*>(obj.data), dataSize};
+    if (canUseSourceCache) {
+      handle = take_recycled_texture(obj);
+    }
+    if (handle) {
+      gfx::write_texture(*handle, source);
+    } else {
+      handle = gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), obj.format(), source, false,
+                                          nameStr);
+    }
   }
   if (canCacheUpload) {
     store_cached_texture(obj, handle);
     if (canUseSourceCache) {
       if (s_staticTextureSourceCache.size() >= 512) {
-        absl::erase_if(s_staticTextureSourceCache, [](const auto& item) { return item.second.handle.use_count() <= 1; });
-        clear_static_source_front_cache();
+        release_source_textures_under_pressure();
       }
       s_staticTextureSourceCache[sourceKey] = make_static_texture_source_entry(sourceKey, handle);
       store_static_source_front_cache(sourceKey, sourceHash, handle);
@@ -679,7 +766,10 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
     if (canUseSourceCache) {
       if (s_staticPaletteTextureSourceCache.size() >= 256) {
-        absl::erase_if(s_staticPaletteTextureSourceCache, [](const auto& item) { return item.second.handle.use_count() <= 1; });
+        const u64 revision = s_staticTextureCacheValidationRevision;
+        absl::erase_if(s_staticPaletteTextureSourceCache, [revision](const auto& item) {
+          return revision - item.second.validationRevision > kPressureIdleRevisions && item.second.handle.use_count() <= 1;
+        });
       }
       s_staticPaletteTextureSourceCache[sourceKey] = make_static_palette_texture_source_entry(sourceKey, handle);
       if (obj.texObjId != 0) {
@@ -1064,26 +1154,43 @@ static void release_idle_source_textures(Map& cache, u64 revision) noexcept {
   });
 }
 
+// Every memo entry not stamped at the current revision can never match again, yet each still holds a reference to its
+// texture. The binding memo has 2,048 slots keyed by texture object id, and the game makes a new id per draw set-up, so
+// it alone kept hundreds of movie frames and earlier courses' textures alive.
+static void drop_stale_texture_memos(u64 revision, u64 idleRevisions) noexcept {
+  for (auto& entry : s_textureResolveIdentityCache) {
+    if (entry.binding && revision - entry.validationRevision > idleRevisions) {
+      entry.valid = false;
+      entry.binding.reset();
+    }
+  }
+  std::vector<std::pair<u32, u32>> retired;
+  for (const auto& [texObjId, entry] : s_textureObjectCaches) {
+    if (revision - entry.validationRevision > idleRevisions) {
+      retired.emplace_back(texObjId, entry.tlutObjId);
+    }
+  }
+  for (const auto& [texObjId, tlutObjId] : retired) {
+    clear_texture_dependency(texObjId, tlutObjId);
+    s_textureObjectCaches.erase(texObjId);
+  }
+}
+
 static void prune_idle_texture_caches() noexcept {
   const u64 revision = s_staticTextureCacheValidationRevision;
+  if (s_textureContentRetired) {
+    // One revision of slack: what was stamped just before this bump is still bound for draws being recorded.
+    s_textureContentRetired = false;
+    drop_stale_texture_memos(revision, 1);
+  }
   // An idle entry stays idle, so there is nothing to gain from sweeping on every bump (six a frame).
   if (revision % (kTextureCacheIdleRevisions / 2) != 0) {
     return;
   }
   // Swept at any size: below the old soft limit (1,024), entries for textures the game no longer draws kept those
   // textures alive, so every new course added its textures on top of the last until the app restarted.
-  {
-    std::vector<std::pair<u32, u32>> retired;
-    for (const auto& [texObjId, entry] : s_textureObjectCaches) {
-      if (revision - entry.validationRevision > kTextureCacheIdleRevisions) {
-        retired.emplace_back(texObjId, entry.tlutObjId);
-      }
-    }
-    for (const auto& [texObjId, tlutObjId] : retired) {
-      clear_texture_dependency(texObjId, tlutObjId);
-      s_textureObjectCaches.erase(texObjId);
-    }
-  }
+  drop_stale_texture_memos(revision, kTextureCacheIdleRevisions);
+  release_idle_recycled_textures();
 
   // The source caches used to drop only unowned entries, and only once they held 512 (256 for palettes). The front
   // cache keeps a second reference to up to 256 of them, so it is emptied first; it refills on the next lookups.
@@ -2176,6 +2283,8 @@ void shutdown() noexcept {
   s_tlutObjectCaches.clear();
   s_staticTextureSourceCache.clear();
   s_staticPaletteTextureSourceCache.clear();
+  s_recycledTextures.clear();
+  s_textureContentRetired = false;
   s_texObjSourceKeys.clear();
   s_texObjPaletteSourceKeys.clear();
   s_texObjSourceKeyMemo.reset();

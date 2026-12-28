@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "staging_map.hpp"
+#include "staging_region.hpp"
 #include "../gx/shader_info.hpp"
 
 #include "clear.hpp"
@@ -42,8 +43,27 @@ std::vector<std::string> g_debugGroupStack;
 std::vector<std::string> g_debugMarkers;
 #endif
 
-constexpr uint64_t StagingBufferSize = UniformBufferSize + VertexBufferSize + IndexBufferSize + StorageBufferSize +
-                                       (UseTextureBuffer ? TextureUploadSize : 0);
+// Bytes reserved per kind of data. The *BufferSize constants stay the hard limits; what is really allocated starts at
+// what an ordinary race needs and grows the first time a frame asks for more (vertex repack, frame interpolation).
+// Reserving the limits for the GPU buffers and for all three frames in flight took 204 MB, which phones with 3-4 GB of
+// memory do not have to spare.
+struct StagingLayout {
+  uint64_t verts = 0;
+  uint64_t uniforms = 0;
+  uint64_t indices = 0;
+  uint64_t storage = 0;
+
+  [[nodiscard]] constexpr uint64_t total() const noexcept {
+    return verts + uniforms + indices + storage + (UseTextureBuffer ? TextureUploadSize : 0);
+  }
+  bool operator==(const StagingLayout&) const = default;
+};
+constexpr StagingLayout MaxStagingLayout{VertexBufferSize, UniformBufferSize, IndexBufferSize, StorageBufferSize};
+#if defined(__SWITCH__)
+constexpr StagingLayout InitialStagingLayout = MaxStagingLayout;
+#else
+constexpr StagingLayout InitialStagingLayout{2u << 20, 4u << 20, 1u << 19, 2u << 20};
+#endif
 
 struct ShaderDrawCommand {
   ShaderType type;
@@ -117,10 +137,11 @@ static absl::flat_hash_map<BindGroupRef, CachedBindGroup> g_cachedBindGroups;
 static std::vector<CachedBindGroup> g_retiredBindGroups;
 static absl::flat_hash_map<SamplerRef, wgpu::Sampler> g_cachedSamplers;
 
-static ByteBuffer g_verts;
-static ByteBuffer g_uniforms;
-static ByteBuffer g_indices;
-static ByteBuffer g_storage;
+using FrameRegion = StagingRegion<wgpu::Buffer>;
+static FrameRegion g_verts;
+static FrameRegion g_uniforms;
+static FrameRegion g_indices;
+static FrameRegion g_storage;
 static ByteBuffer g_textureUpload;
 wgpu::Buffer g_vertexBuffer;
 wgpu::Buffer g_uniformBuffer;
@@ -129,6 +150,9 @@ wgpu::Buffer g_storageBuffer;
 constexpr size_t FrameSlotCount = 3;
 static std::array<wgpu::Buffer, FrameSlotCount> g_stagingBuffers;
 static size_t currentStagingBuffer = 0;
+static StagingLayout g_stagingLayout = InitialStagingLayout;           // for the next staging buffer to be made
+static std::array<StagingLayout, FrameSlotCount> g_stagingSlotLayouts; // of the buffers that exist
+static StagingLayout g_gpuBufferLayout;                                // of g_vertexBuffer and the others
 static StagingMapState s_mappingState;
 static wgpu::Limits g_cachedLimits;
 // Advanced once per logical frame in the seal prologue, under the renderer GPU mutex and with the
@@ -813,44 +837,17 @@ PipelineRef pipeline_ref(const gx::PipelineConfig& config) {
   return find_pipeline(ShaderType::GX, config, [=] { return create_pipeline(config); });
 }
 
-void initialize() {
-  g_frameIndex = 0;
-  depth_peek::initialize();
-  tex_copy_conv::initialize();
-  tex_palette_conv::initialize();
-  texture_replacement::initialize();
-
-  // For uniform & storage buffer offset alignments
-  g_device.GetLimits(&g_cachedLimits);
-
-  const auto createBuffer = [](wgpu::Buffer& out, wgpu::BufferUsage usage, uint64_t size, const char* label) {
-    if (size <= 0) {
-      return;
-    }
-    const wgpu::BufferDescriptor descriptor{
-        .label = label,
-        .usage = usage,
-        .size = size,
-    };
-    out = g_device.CreateBuffer(&descriptor);
+static wgpu::Buffer create_staging_buffer(uint64_t size, bool mapped) {
+  const wgpu::BufferDescriptor descriptor{
+      .label = "Staging Buffer",
+      .usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc,
+      .size = size,
+      .mappedAtCreation = mapped,
   };
-  createBuffer(g_uniformBuffer, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, UniformBufferSize,
-               "Shared Uniform Buffer");
-  createBuffer(g_vertexBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, VertexBufferSize,
-               "Shared Vertex Buffer");
-  createBuffer(g_indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize,
-               "Shared Index Buffer");
-  createBuffer(g_storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
-               "Shared Storage Buffer");
-  for (int i = 0; i < g_stagingBuffers.size(); ++i) {
-    const auto label = fmt::format("Staging Buffer {}", i);
-    createBuffer(g_stagingBuffers[i], wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc, StagingBufferSize,
-                 label.c_str());
-  }
-  currentStagingBuffer = 0;
-  s_mappingState.reset();
-  map_staging_buffer();
+  return g_device.CreateBuffer(&descriptor);
+}
 
+static void create_static_bind_group_layouts() {
   {
     constexpr std::array layoutEntries{
         // Vertex data buffer
@@ -878,23 +875,6 @@ void initialize() {
         .entries = layoutEntries.data(),
     };
     g_staticBindGroupLayout = g_device.CreateBindGroupLayout(&layoutDesc);
-    const std::array entries{
-        wgpu::BindGroupEntry{
-            .binding = 0,
-            .buffer = g_vertexBuffer,
-        },
-        wgpu::BindGroupEntry{
-            .binding = 1,
-            .buffer = g_storageBuffer,
-        },
-    };
-    const wgpu::BindGroupDescriptor bindGroupDescriptor{
-        .label = "Static bind group",
-        .layout = g_staticBindGroupLayout,
-        .entryCount = entries.size(),
-        .entries = entries.data(),
-    };
-    g_staticBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
   }
 
   {
@@ -916,6 +896,47 @@ void initialize() {
         .entries = layoutEntries.data(),
     };
     g_uniformBindGroupLayout = g_device.CreateBindGroupLayout(&layoutDesc);
+  }
+}
+
+// The buffers draws read from, and the bind groups naming them. Frames already submitted keep the ones they used.
+static void create_gpu_buffers(const StagingLayout& layout) {
+  const auto createBuffer = [](wgpu::Buffer& out, wgpu::BufferUsage usage, uint64_t size, const char* label) {
+    const wgpu::BufferDescriptor descriptor{
+        .label = label,
+        .usage = usage | wgpu::BufferUsage::CopyDst,
+        .size = size,
+    };
+    out = g_device.CreateBuffer(&descriptor);
+  };
+  createBuffer(g_uniformBuffer, wgpu::BufferUsage::Uniform, layout.uniforms, "Shared Uniform Buffer");
+  createBuffer(g_vertexBuffer, wgpu::BufferUsage::Storage, layout.verts, "Shared Vertex Buffer");
+  createBuffer(g_indexBuffer, wgpu::BufferUsage::Index, layout.indices, "Shared Index Buffer");
+  createBuffer(g_storageBuffer, wgpu::BufferUsage::Storage, layout.storage, "Shared Storage Buffer");
+  g_gpuBufferLayout = layout;
+
+  {
+    const std::array entries{
+        wgpu::BindGroupEntry{
+            .binding = 0,
+            .buffer = g_vertexBuffer,
+        },
+        wgpu::BindGroupEntry{
+            .binding = 1,
+            .buffer = g_storageBuffer,
+        },
+    };
+    const wgpu::BindGroupDescriptor bindGroupDescriptor{
+        .label = "Static bind group",
+        .layout = g_staticBindGroupLayout,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    g_staticBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+  }
+
+
+  {
     const std::array entries{
         wgpu::BindGroupEntry{
             .binding = 0,
@@ -931,6 +952,39 @@ void initialize() {
     };
     g_uniformBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
   }
+}
+
+static void append_zeroes(FrameRegion& target, size_t length);
+
+static StagingLayout grown_layout(const StagingLayout& current, const StagingLayout& used) noexcept {
+  return {
+      .verts = grown_staging_size(current.verts, used.verts, MaxStagingLayout.verts),
+      .uniforms = grown_staging_size(current.uniforms, used.uniforms, MaxStagingLayout.uniforms),
+      .indices = grown_staging_size(current.indices, used.indices, MaxStagingLayout.indices),
+      .storage = grown_staging_size(current.storage, used.storage, MaxStagingLayout.storage),
+  };
+}
+
+void initialize() {
+  g_frameIndex = 0;
+  depth_peek::initialize();
+  tex_copy_conv::initialize();
+  tex_palette_conv::initialize();
+  texture_replacement::initialize();
+
+  // For uniform & storage buffer offset alignments
+  g_device.GetLimits(&g_cachedLimits);
+
+  g_stagingLayout = InitialStagingLayout;
+  create_static_bind_group_layouts();
+  create_gpu_buffers(InitialStagingLayout);
+  for (size_t i = 0; i < g_stagingBuffers.size(); ++i) {
+    g_stagingBuffers[i] = create_staging_buffer(g_stagingLayout.total(), false);
+    g_stagingSlotLayouts[i] = g_stagingLayout;
+  }
+  currentStagingBuffer = 0;
+  s_mappingState.reset();
+  map_staging_buffer();
 
   gx::initialize();
   initialize_pipeline_cache();
@@ -954,6 +1008,10 @@ void shutdown() {
   g_uniformBuffer = {};
   g_indexBuffer = {};
   g_storageBuffer = {};
+  g_verts.release();
+  g_uniforms.release();
+  g_indices.release();
+  g_storage.release();
   // Invalidate outstanding callbacks before releasing their buffers.
   s_mappingState.reset();
   g_stagingBuffers.fill({});
@@ -983,7 +1041,7 @@ void map_staging_buffer() {
   }
 
   g_stagingBuffers[currentStagingBuffer].MapAsync(
-      wgpu::MapMode::Write, 0, StagingBufferSize, wgpu::CallbackMode::AllowSpontaneous,
+      wgpu::MapMode::Write, 0, g_stagingSlotLayouts[currentStagingBuffer].total(), wgpu::CallbackMode::AllowSpontaneous,
       [generation](wgpu::MapAsyncStatus status, wgpu::StringView message) {
         const auto result = status == wgpu::MapAsyncStatus::Success
             ? BufferMapState::Mapped : BufferMapState::Unmapped;
@@ -1023,19 +1081,33 @@ static bool begin_frame_impl(bool clearEfb) {
     }
   }
   g_recordingSnapshotSlot = currentStagingBuffer;
+  // A larger layout replaces this buffer only now: its map has completed, so the usual wait for the GPU still happened.
+  if (g_stagingSlotLayouts[currentStagingBuffer] != g_stagingLayout) {
+    if (auto grown = create_staging_buffer(g_stagingLayout.total(), true);
+        grown && grown.GetMappedRange(0, g_stagingLayout.total()) != nullptr) {
+      g_stagingBuffers[currentStagingBuffer] = std::move(grown);
+      g_stagingSlotLayouts[currentStagingBuffer] = g_stagingLayout;
+    }
+  }
   size_t bufferOffset = 0;
   const auto& stagingBuf = g_stagingBuffers[currentStagingBuffer];
-  const auto mapBuffer = [&](ByteBuffer& buf, uint64_t size) {
+  const auto& slotLayout = g_stagingSlotLayouts[currentStagingBuffer];
+  auto* const stagingData = static_cast<u8*>(stagingBuf.GetMappedRange(0, slotLayout.total()));
+  const auto beginRegion = [&](FrameRegion& region, uint64_t size, uint64_t limit) {
+    region.begin(stagingData + bufferOffset, size, bufferOffset, limit);
+    bufferOffset += size;
+  };
+  [[maybe_unused]] const auto mapBuffer = [&](ByteBuffer& buf, uint64_t size) {
     if (size <= 0) {
       return;
     }
-    buf = ByteBuffer{static_cast<u8*>(stagingBuf.GetMappedRange(bufferOffset, size)), static_cast<size_t>(size)};
+    buf = ByteBuffer{stagingData + bufferOffset, static_cast<size_t>(size)};
     bufferOffset += size;
   };
-  mapBuffer(g_verts, VertexBufferSize);
-  mapBuffer(g_uniforms, UniformBufferSize);
-  mapBuffer(g_indices, IndexBufferSize);
-  mapBuffer(g_storage, StorageBufferSize);
+  beginRegion(g_verts, slotLayout.verts, VertexBufferSize);
+  beginRegion(g_uniforms, slotLayout.uniforms, UniformBufferSize);
+  beginRegion(g_indices, slotLayout.indices, IndexBufferSize);
+  beginRegion(g_storage, slotLayout.storage, StorageBufferSize);
   if constexpr (UseTextureBuffer) {
     mapBuffer(g_textureUpload, TextureUploadSize);
   }
@@ -1115,26 +1187,42 @@ static void end_batch_impl(const wgpu::CommandEncoder& cmd, bool advanceFrame) {
     // interpolation tasks pointing into it would dangle. Tie the clear to the rotation itself.
     gx::drop_pending_frame_interpolation_uniforms();
   }
-  g_uniforms.append_zeroes(gx::MaxUniformSize); // Pad the end of the buffer
-  uint64_t bufferOffset = 0;
-  const auto writeBuffer = [&](ByteBuffer& buf, wgpu::Buffer& out, uint64_t size, std::string_view label) {
-    const auto writeSize = buf.size(); // Only need to copy this many bytes
-    if (writeSize > 0) {
-      cmd.CopyBufferToBuffer(g_stagingBuffers[currentStagingBuffer], bufferOffset, out, 0, AURORA_ALIGN(writeSize, 4));
-      buf.release();
+  append_zeroes(g_uniforms, gx::MaxUniformSize); // Pad the end of the buffer
+  const StagingLayout used{g_verts.size(), g_uniforms.size(), g_indices.size(), g_storage.size()};
+  if (const auto layout = grown_layout(g_gpuBufferLayout, used); layout != g_gpuBufferLayout) {
+    Log.info("Frame buffers grow to {} KB vertices, {} KB uniforms, {} KB indices, {} KB storage", layout.verts >> 10,
+             layout.uniforms >> 10, layout.indices >> 10, layout.storage >> 10);
+    create_gpu_buffers(layout);
+    g_stagingLayout = layout;
+  }
+  const auto writeRegion = [&](FrameRegion& region, const wgpu::Buffer& out) {
+    const auto& segments = region.segments();
+    for (size_t i = 0; i < segments.size(); ++i) {
+      const auto& segment = segments[i];
+      if (segment.buffer) {
+        segment.buffer.Unmap();
+      }
+      if (const size_t length = region.segment_end(i) - segment.base; length > 0) {
+        cmd.CopyBufferToBuffer(segment.buffer ? segment.buffer : g_stagingBuffers[currentStagingBuffer],
+                               segment.sourceOffset, out, segment.base, AURORA_ALIGN(length, 4));
+      }
     }
-    bufferOffset += size;
-    return writeSize;
+    region.release();
   };
   g_stagingBuffers[currentStagingBuffer].Unmap();
   s_mappingState.reset();
   g_stats.drawCallCount = g_drawCallCount;
   g_stats.mergedDrawCallCount = g_mergedDrawCallCount;
-  g_stats.lastVertSize = writeBuffer(g_verts, g_vertexBuffer, VertexBufferSize, "Vertex");
-  g_stats.lastUniformSize = writeBuffer(g_uniforms, g_uniformBuffer, UniformBufferSize, "Uniform");
-  g_stats.lastIndexSize = writeBuffer(g_indices, g_indexBuffer, IndexBufferSize, "Index");
-  g_stats.lastStorageSize = writeBuffer(g_storage, g_storageBuffer, StorageBufferSize, "Storage");
+  g_stats.lastVertSize = used.verts;
+  g_stats.lastUniformSize = used.uniforms;
+  g_stats.lastIndexSize = used.indices;
+  g_stats.lastStorageSize = used.storage;
+  writeRegion(g_verts, g_vertexBuffer);
+  writeRegion(g_uniforms, g_uniformBuffer);
+  writeRegion(g_indices, g_indexBuffer);
+  writeRegion(g_storage, g_storageBuffer);
   if constexpr (UseTextureBuffer) {
+    const uint64_t bufferOffset = g_stagingSlotLayouts[currentStagingBuffer].total() - TextureUploadSize;
     g_stats.lastTextureUploadSize = g_textureUpload.size();
     {
       // Perform texture copies
@@ -1506,7 +1594,16 @@ bool bind_pipeline(PipelineRef ref, const wgpu::RenderPassEncoder& pass, Pipelin
   return true;
 }
 
-static inline Range push(ByteBuffer& target, const uint8_t* data, size_t length, size_t alignment) {
+static uint8_t* append(FrameRegion& target, size_t length) {
+  return target.append(length, [](size_t bytes) {
+    auto buffer = create_staging_buffer(bytes, true);
+    auto* const data = buffer ? static_cast<uint8_t*>(buffer.GetMappedRange(0, bytes)) : nullptr;
+    return std::pair{std::move(buffer), data};
+  });
+}
+static void append_zeroes(FrameRegion& target, size_t length) { std::memset(append(target, length), 0, length); }
+
+static inline Range push(FrameRegion& target, const uint8_t* data, size_t length, size_t alignment) {
   size_t padding = 0;
   if (alignment != 0) {
     const size_t remainder = length % alignment;
@@ -1514,19 +1611,33 @@ static inline Range push(ByteBuffer& target, const uint8_t* data, size_t length,
       padding = alignment - remainder;
     }
   }
-  auto begin = target.size();
+  const auto begin = target.size();
   if (length == 0) {
     length = alignment;
-    target.append_zeroes(alignment);
+    append_zeroes(target, alignment);
   } else {
-    target.append(data, length);
-    if (padding > 0) {
-      target.append_zeroes(padding);
-    }
+    uint8_t* const dst = append(target, length + padding);
+    std::memcpy(dst, data, length);
+    std::memset(dst + length, 0, padding);
   }
   return {static_cast<uint32_t>(begin), static_cast<uint32_t>(length + padding)};
 }
-static inline Range map(ByteBuffer& target, size_t length, size_t alignment) {
+// Returns the memory along with the range: the caller fills [0, length), only the alignment padding is cleared.
+static inline std::pair<ByteBuffer, Range> map(FrameRegion& target, size_t length, size_t alignment) {
+  const auto begin = target.size();
+  size_t padding = 0;
+  if (alignment != 0 && length % alignment != 0) {
+    padding = alignment - length % alignment;
+  }
+  if (length == 0) {
+    padding = alignment;
+  }
+  const size_t size = length + padding;
+  uint8_t* const data = append(target, size);
+  std::memset(data + length, 0, padding);
+  return {ByteBuffer{data, size}, Range{static_cast<uint32_t>(begin), static_cast<uint32_t>(size)}};
+}
+[[maybe_unused]] static inline Range map(ByteBuffer& target, size_t length, size_t alignment) {
   size_t padding = 0;
   if (alignment != 0) {
     const size_t remainder = length % alignment;
@@ -1547,10 +1658,10 @@ static inline Range map(ByteBuffer& target, size_t length, size_t alignment) {
   return {static_cast<uint32_t>(begin), static_cast<uint32_t>(length + padding)};
 }
 Range push_verts(const uint8_t* data, size_t length) { return push(g_verts, data, length, 0); }
-bool verts_fit(size_t length) { return g_verts.size() + length <= VertexBufferSize; }
+bool verts_fit(size_t length) { return g_verts.fits(length); }
 Range push_verts_aligned(const uint8_t* data, size_t length, size_t alignment) {
   if (const size_t remainder = g_verts.size() % alignment; remainder != 0) {
-    g_verts.append_zeroes(alignment - remainder);
+    append_zeroes(g_verts, alignment - remainder);
   }
   return push(g_verts, data, length, 0);
 }
@@ -1573,26 +1684,18 @@ Range push_texture_data(const uint8_t* data, size_t length, u32 bytesPerRow, u32
   }
   return range;
 }
-std::pair<ByteBuffer, Range> map_verts(size_t length) {
-  const auto range = map(g_verts, length, 4);
-  return {ByteBuffer{g_verts.data() + range.offset, range.size}, range};
-}
-std::pair<ByteBuffer, Range> map_indices(size_t length) {
-  const auto range = map(g_indices, length, 4);
-  return {ByteBuffer{g_indices.data() + range.offset, range.size}, range};
-}
+std::pair<ByteBuffer, Range> map_verts(size_t length) { return map(g_verts, length, 4); }
+std::pair<ByteBuffer, Range> map_indices(size_t length) { return map(g_indices, length, 4); }
 std::pair<ByteBuffer, Range> map_uniform(size_t length) {
-  const auto range = map(g_uniforms, length, g_cachedLimits.minUniformBufferOffsetAlignment);
-  return {ByteBuffer{g_uniforms.data() + range.offset, range.size}, range};
+  return map(g_uniforms, length, g_cachedLimits.minUniformBufferOffsetAlignment);
 }
 std::pair<ByteBuffer, Range> copy_uniform(Range source) {
-  const auto destination = map(g_uniforms, source.size, g_cachedLimits.minUniformBufferOffsetAlignment);
-  std::memcpy(g_uniforms.data() + destination.offset, g_uniforms.data() + source.offset, source.size);
-  return {ByteBuffer{g_uniforms.data() + destination.offset, destination.size}, destination};
+  auto result = map(g_uniforms, source.size, g_cachedLimits.minUniformBufferOffsetAlignment);
+  std::memcpy(result.first.data(), g_uniforms.at(source.offset), source.size);
+  return result;
 }
 std::pair<ByteBuffer, Range> map_storage(size_t length) {
-  const auto range = map(g_storage, length, g_cachedLimits.minStorageBufferOffsetAlignment);
-  return {ByteBuffer{g_storage.data() + range.offset, range.size}, range};
+  return map(g_storage, length, g_cachedLimits.minStorageBufferOffsetAlignment);
 }
 
 BindGroupRef bind_group_ref(const WGPUBindGroupDescriptor& descriptor) {
