@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "Распакуйте загрузку мода на SD-карту",
   "not enough free space: it needs about %s": "недостаточно места: нужно около %s",
   "that isn't the %s download (the .zip from the mod's own page)": "это не загрузка %s (нужен .zip со страницы мода)",
-  "this is another release of %s. Your mod pack was made for %s": "это другая версия %s. Ваш пакет мода сделан для %s"
+  "this is another release of %s. Your mod pack was made for %s": "это другая версия %s. Ваш пакет мода сделан для %s",
+  "Retro Rewind costumes don't show on computer players while this is on.": "Пока это включено, костюмы Retro Rewind не видны на игроках компьютера."
  }
 }

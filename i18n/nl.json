@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "Pak de download van de mod uit op de SD-kaart",
   "not enough free space: it needs about %s": "niet genoeg vrije ruimte: er is ongeveer %s nodig",
   "that isn't the %s download (the .zip from the mod's own page)": "dat is niet de download van %s (de .zip van de pagina van de mod)",
-  "this is another release of %s. Your mod pack was made for %s": "dit is een andere versie van %s. Je modpakket is gemaakt voor %s"
+  "this is another release of %s. Your mod pack was made for %s": "dit is een andere versie van %s. Je modpakket is gemaakt voor %s",
+  "Retro Rewind costumes don't show on computer players while this is on.": "Zolang dit aan staat, zie je de kostuums van Retro Rewind niet bij computerspelers."
  }
 }

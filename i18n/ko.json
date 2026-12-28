@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "모드 다운로드를 SD 카드에 압축 해제하세요",
   "not enough free space: it needs about %s": "여유 공간이 부족합니다. 약 %s이(가) 필요합니다",
   "that isn't the %s download (the .zip from the mod's own page)": "%s 다운로드가 아닙니다(모드 페이지의 .zip이어야 함)",
-  "this is another release of %s. Your mod pack was made for %s": "%s의 다른 버전입니다. 사용 중인 모드 팩은 %s용입니다"
+  "this is another release of %s. Your mod pack was made for %s": "%s의 다른 버전입니다. 사용 중인 모드 팩은 %s용입니다",
+  "Retro Rewind costumes don't show on computer players while this is on.": "켜져 있는 동안 컴퓨터 플레이어에게 Retro Rewind 코스튬이 표시되지 않습니다."
  }
 }

@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "请将模组的下载内容解压到 SD 卡",
   "not enough free space: it needs about %s": "可用空间不足：大约需要 %s",
   "that isn't the %s download (the .zip from the mod's own page)": "这不是 %s 的下载文件（应为模组页面提供的 .zip）",
-  "this is another release of %s. Your mod pack was made for %s": "这是 %s 的另一个版本。你的模组包适用于 %s"
+  "this is another release of %s. Your mod pack was made for %s": "这是 %s 的另一个版本。你的模组包适用于 %s",
+  "Retro Rewind costumes don't show on computer players while this is on.": "开启时，电脑玩家不会显示 Retro Rewind 的服装。"
  }
 }

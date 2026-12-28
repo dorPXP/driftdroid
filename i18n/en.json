@@ -703,6 +703,7 @@
   "Retro Rewind %s is already up to date.": "Retro Rewind %s is already up to date.",
   "Retro Rewind %s is up to date for this build. (%s exists but changes game code DriftDroid hasn't been compiled for yet.)": "Retro Rewind %s is up to date for this build. (%s exists but changes game code DriftDroid hasn't been compiled for yet.)",
   "Retro Rewind %s needs updating for this version of DriftDroid - updating it now...": "Retro Rewind %s needs updating for this version of DriftDroid - updating it now...",
+  "Retro Rewind costumes don't show on computer players while this is on.": "Retro Rewind costumes don't show on computer players while this is on.",
   "Retro Rewind deleted.": "Retro Rewind deleted.",
   "Retro Rewind install": "Retro Rewind install",
   "Retro Rewind installed (%s files).": "Retro Rewind installed (%s files).",

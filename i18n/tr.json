@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "Modun indirmesini SD karta çıkar",
   "not enough free space: it needs about %s": "yeterli boş alan yok: yaklaşık %s gerekiyor",
   "that isn't the %s download (the .zip from the mod's own page)": "bu %s indirmesi değil (modun kendi sayfasındaki .zip olmalı)",
-  "this is another release of %s. Your mod pack was made for %s": "bu %s modunun başka bir sürümü. Mod paketin %s için yapılmış"
+  "this is another release of %s. Your mod pack was made for %s": "bu %s modunun başka bir sürümü. Mod paketin %s için yapılmış",
+  "Retro Rewind costumes don't show on computer players while this is on.": "Bu açıkken Retro Rewind kostümleri bilgisayar oyuncularında görünmez."
  }
 }

@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "ModのダウンロードをSDカードに展開してください",
   "not enough free space: it needs about %s": "空き容量が足りません。約%s必要です",
   "that isn't the %s download (the .zip from the mod's own page)": "これは%sのダウンロードではありません（Modの公式ページの.zipを選んでください）",
-  "this is another release of %s. Your mod pack was made for %s": "これは%sの別のバージョンです。お使いのModパックは%s用です"
+  "this is another release of %s. Your mod pack was made for %s": "これは%sの別のバージョンです。お使いのModパックは%s用です",
+  "Retro Rewind costumes don't show on computer players while this is on.": "オンの間、コンピューターのプレイヤーにはRetro Rewindのコスチュームが表示されません。"
  }
 }

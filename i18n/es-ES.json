@@ -1018,6 +1018,7 @@
   "Unpack the mod's download onto the SD card": "Descomprime la descarga del mod en la tarjeta SD",
   "not enough free space: it needs about %s": "no hay espacio suficiente: se necesitan unos %s",
   "that isn't the %s download (the .zip from the mod's own page)": "esa no es la descarga de %s (el .zip de la página del mod)",
-  "this is another release of %s. Your mod pack was made for %s": "esta es otra versión de %s. Tu paquete de mod se hizo para la %s"
+  "this is another release of %s. Your mod pack was made for %s": "esta es otra versión de %s. Tu paquete de mod se hizo para la %s",
+  "Retro Rewind costumes don't show on computer players while this is on.": "Mientras esté activado, los trajes de Retro Rewind no se ven en los jugadores de la CPU."
  }
 }
